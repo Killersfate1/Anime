@@ -8,6 +8,9 @@ The model and Python packages are intentionally outside the Git repository, unde
 
 On the RTX 4060 Ti, a 3.3-second test line took 13–17 seconds with the original runtime. The fast runtime generated it in 3.0–3.8 seconds and delivered its first audio chunk in about 0.64 seconds after warmup. Initial model load and CUDA graph warmup took about 39 seconds. Mya now starts that preparation in the background when Qwen is selected. These measurements are local benchmarks, not a guarantee for other PCs or a substitute for an audible in-app playback check.
 
+### Qwen playback stability
+Qwen streaming now decodes each WAV into one persistent, shared Web Audio output graph. Interrupting speech retains its offset without suspending the audio device; cancellation discards stale audio. This reduces per-chunk media-player allocation without changing VoiceDesign, CUDA synthesis, voice description, or chunk size. It is a mitigation, not a fix for Windows AMD USB controller or graphics-driver faults. If devices disappear, check Windows System event logs around the incident (USB/xHCI, display driver and WHEA events).
+
 ## November 23 — avatar orientation and conversation recovery
 
 **Both problems were addressed in code; Windows visual/audio acceptance is still pending.**

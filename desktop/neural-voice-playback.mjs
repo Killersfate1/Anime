@@ -34,6 +34,7 @@ export class MyaVoicePlayer {
     this.inputPaused=false; this.resumeInput=null;
     this.useStreamingSynthesis=false;
     this.currentStreaming=null; this.prefetchedStreaming=null;
+    this.outputGraph=null; this.outputDisposed=false;
   }
   async speak(text) {
     this.cancel();
@@ -167,8 +168,67 @@ export class MyaVoicePlayer {
     })();
     return job.promise;
   }
+  // Qwen emits many small WAV chunks. Decode them into a single persistent
+  // Web Audio output graph instead of allocating an HTML media player for
+  // each chunk. This reduces audio endpoint churn; it cannot fix OS drivers.
+  _getOutputGraph() {
+    if(this.outputGraph)return this.outputGraph;
+    const context=new AudioContext();
+    const analyser=context.createAnalyser(); analyser.fftSize=512;
+    analyser.connect(context.destination);
+    this.outputGraph={context,analyser,samples:new Uint8Array(analyser.fftSize)};
+    return this.outputGraph;
+  }
+  async _playPcmChunk(bytes,generation) {
+    const graph=this._getOutputGraph(),{context,analyser,samples}=graph;
+    const buffer=await context.decodeAudioData(bytes.slice().buffer);
+    if(generation!==this.generation||this.outputDisposed)return;
+    // An AudioBufferSource is one-shot. Pausing stops only that source,
+    // retaining its offset and leaving the physical output context intact.
+    let source=null, offset=0, startedAt=0, finish=null;
+    const disconnect=()=>{
+      if(!source)return;
+      const old=source; source=null; old.onended=null;
+      try{old.stop();}catch{} old.disconnect();
+    };
+    const audio={
+      paused:true,
+      pause:()=>{
+        if(audio.paused)return;
+        offset=Math.min(buffer.duration,offset+Math.max(0,context.currentTime-startedAt));
+        audio.paused=true; disconnect();
+      },
+      play:async()=>{
+        await context.resume();
+        if(generation!==this.generation||this.outputDisposed||this.inputPaused||!finish||!audio.paused)return;
+        if(offset>=buffer.duration){finish();return;}
+        const node=context.createBufferSource(); source=node;
+        node.buffer=buffer;node.connect(analyser);
+        node.onended=()=>{if(source!==node)return;audio.paused=true;disconnect();finish?.();};
+        startedAt=context.currentTime;audio.paused=false;
+        try{node.start(0,offset);}catch(error){audio.paused=true;disconnect();throw error;}
+        if(!this.started){this.started=true;this.onStart();}
+      }
+    };
+    if(this.inputPaused)await new Promise(resolve=>{this.resumeInput=resolve;});
+    if(generation!==this.generation||this.outputDisposed)return;
+    this.audio=audio;this.analyser=analyser;this.samples=samples;
+    let done;
+    try {
+      await new Promise((resolve,reject)=>{
+        done=finish=resolve;this.playDone=done;
+        audio.play().catch(reject);
+      });
+    } finally {
+      finish=null;disconnect();audio.paused=true;
+      if(this.audio===audio){this.audio=null;this.analyser=null;this.samples=null;}
+      if(this.playDone===done)this.playDone=null;
+    }
+  }
   async _playBytes(bytes,generation) {
-    if (generation!==this.generation) return;
+    if (generation!==this.generation || this.outputDisposed) return;
+    if(this.useStreamingSynthesis && typeof AudioContext!=='undefined')
+      return this._playPcmChunk(bytes,generation);
     const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
     const audio=new Audio();
     let source=null, analyser=null, playDone=null;
@@ -232,6 +292,9 @@ export class MyaVoicePlayer {
     this.inputPaused=false;
     const wake=this.resumeInput;this.resumeInput=null;wake?.();
     this.queue=[];
+    for(const job of [this.currentStreaming,this.prefetchedStreaming]){
+      if(job?.wake){const wake=job.wake;job.wake=null;wake();}
+    }
     this.currentStreaming=null;this.prefetchedStreaming=null;
     this.streamOpen=false;
     // Cancel pending synthesis; stale completion will not be played.
@@ -241,8 +304,12 @@ export class MyaVoicePlayer {
     this._finish();
   }
   dispose() {
+    this.outputDisposed=true;
     this.cancel();
     this.audioContext?.close?.().catch?.(()=>{});
     this.audioContext=null;
+    const graph=this.outputGraph;this.outputGraph=null;
+    graph?.analyser.disconnect();
+    graph?.context.close().catch(()=>{});
   }
 }
