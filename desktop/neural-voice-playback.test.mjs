@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {speechChunks,MyaVoicePlayer} from './neural-voice-playback.mjs';
+import {speechChunks,MyaVoicePlayer,pcmChunkInfo,takePcmBatch} from './neural-voice-playback.mjs';
 test('speech chunks remove markdown code and links before local synthesis',()=>{
   const out=speechChunks('Hello Mya! Visit https://example.com and ```const secret=1``` just smile.');
   assert.equal(out.length,1);
@@ -105,4 +105,41 @@ test('microphone detection pauses and resumes speech without canceling synthesis
   assert.equal(player.inputPaused,true);assert.equal(paused,1);assert.equal(stopped,0);
   player.resumeAfterInput();
   assert.equal(player.inputPaused,false);assert.equal(played,1);assert.equal(stopped,0);
+});
+
+function pcmWav(seconds,value=0) {
+  const rate=24000,n=Math.round(rate*seconds),bytes=new Uint8Array(44+n*2),v=new DataView(bytes.buffer);
+  v.setUint32(0,0x52494646);v.setUint32(4,bytes.length-8,true);v.setUint32(8,0x57415645);
+  v.setUint32(12,0x666d7420);v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+  v.setUint32(36,0x64617461);v.setUint32(40,n*2,true);
+  for(let i=44;i<bytes.length;i+=2)v.setInt16(i,value,true);
+  return bytes;
+}
+test('PCM batching preserves every sample and WAV length',()=>{
+  const a=pcmWav(0.5,123),b=pcmWav(0.75,-456),c=pcmWav(0.5,789),queue=[a,b,c];
+  const out=takePcmBatch(queue,1.25);
+  assert.equal(pcmChunkInfo(out).seconds,1.25);assert.equal(queue.length,1);
+  assert.deepEqual(out.subarray(44,44+a.length-44),a.subarray(44));
+  assert.deepEqual(out.subarray(a.length),b.subarray(44));
+  assert.equal(new DataView(out.buffer).getUint32(4,true),out.length-8);
+});
+test('Qwen waits for a small reserve, plays before synthesis ends and flushes short tail',async()=>{
+  let emit,finish;const heard=[];
+  const player=new MyaVoicePlayer({stopNeuralVoice(){},synthesizeNeuralVoiceStream:(_text,cb)=>new Promise(r=>{emit=cb;finish=r;})});
+  player.useStreamingSynthesis=true;
+  player._playBytes=async bytes=>{heard.push(pcmChunkInfo(bytes).seconds);};
+  player.beginStream();player.append('Hello Mya.');
+  await new Promise(r=>setImmediate(r));
+  emit(pcmWav(0.5));await new Promise(r=>setImmediate(r));assert.deepEqual(heard,[]);
+  emit(pcmWav(0.75));await new Promise(r=>setImmediate(r));assert.deepEqual(heard,[1.25]);
+  emit(pcmWav(0.25));finish();await player.endStream();assert.deepEqual(heard,[1.25,0.25]);
+});
+test('cancel while building the reserve releases the old playback drain',async()=>{
+  let emit;const heard=[];
+  const player=new MyaVoicePlayer({stopNeuralVoice(){},synthesizeNeuralVoiceStream:(_text,cb)=>new Promise(()=>{emit=cb;})});
+  player.useStreamingSynthesis=true;player._playBytes=async()=>heard.push(true);
+  player.beginStream();player.append('Old reply.');
+  await new Promise(r=>setImmediate(r));emit(pcmWav(0.5));
+  const done=player.endStream();player.cancel();await done;assert.deepEqual(heard,[]);
 });

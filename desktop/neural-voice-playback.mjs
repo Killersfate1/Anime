@@ -23,6 +23,54 @@ export function speechChunks(input, maxLength = 400, maxChunks = 9) {
   }
   return chunks;
 }
+// Qwen's worker emits canonical mono PCM16 WAVs. Combine adjacent chunks
+// without decoding, resampling, or changing their samples.
+export function pcmChunkInfo(bytes) {
+  if(!(bytes instanceof Uint8Array)||bytes.length<44)return null;
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const tag=(offset,value)=>v.getUint32(offset,false)===value;
+  if(!tag(0,0x52494646)||!tag(8,0x57415645)||!tag(12,0x666d7420)||!tag(36,0x64617461)||
+     v.getUint32(16,true)!==16||v.getUint16(20,true)!==1||v.getUint16(22,true)!==1||
+     v.getUint16(34,true)!==16||v.getUint16(32,true)!==2||
+     v.getUint32(40,true)!==bytes.length-44||(bytes.length-44)%2)return null;
+  const rate=v.getUint32(24,true);
+  if(!rate||v.getUint32(28,true)!==rate*2)return null;
+  return {rate,seconds:(bytes.length-44)/(rate*2)};
+}
+export function takePcmBatch(chunks,targetSeconds=1.25) {
+  if(!chunks.length)return null;
+  const first=pcmChunkInfo(chunks[0]);
+  if(!first)return chunks.shift();
+  let seconds=0,count=0,length=44;
+  for(const chunk of chunks){
+    const info=pcmChunkInfo(chunk);
+    if(!info||info.rate!==first.rate)break;
+    seconds+=info.seconds;length+=chunk.length-44;count++;
+    if(seconds>=targetSeconds)break;
+  }
+  if(count===1)return chunks.shift();
+  const combined=new Uint8Array(length);
+  combined.set(chunks[0].subarray(0,44));
+  let offset=44;
+  for(const chunk of chunks.splice(0,count)){
+    combined.set(chunk.subarray(44),offset);offset+=chunk.length-44;
+  }
+  const v=new DataView(combined.buffer);
+  v.setUint32(4,length-8,true);v.setUint32(40,length-44,true);
+  return combined;
+}
+function bufferedSeconds(chunks) {
+  if(!chunks.length)return 0;
+  const first=pcmChunkInfo(chunks[0]);
+  if(!first)return Infinity;
+  let seconds=0;
+  for(const chunk of chunks){
+    const info=pcmChunkInfo(chunk);
+    if(!info||info.rate!==first.rate)return Infinity;
+    seconds+=info.seconds;
+  }
+  return seconds;
+}
 export class MyaVoicePlayer {
   constructor(bridge, {onStart=()=>{},onEnd=()=>{},onError=()=>{},onLevel=()=>{}} = {}) {
     this.bridge=bridge; this.onStart=onStart; this.onEnd=onEnd;
@@ -34,6 +82,7 @@ export class MyaVoicePlayer {
     this.inputPaused=false; this.resumeInput=null;
     this.useStreamingSynthesis=false;
     this.currentStreaming=null; this.prefetchedStreaming=null;
+    this.streamBufferSeconds=1.25; this.streamUnderruns=0;
   }
   async speak(text) {
     this.cancel();
@@ -59,6 +108,7 @@ export class MyaVoicePlayer {
     this.generation++;
     this.queue=[];
     this.streamOpen=true;
+    this.streamUnderruns=0;
     return this.generation;
   }
   append(text) {
@@ -135,15 +185,24 @@ export class MyaVoicePlayer {
   }
   async _playStreamingText(job,generation) {
     this.currentStreaming=job;
+    let played=false;
     while(generation===this.generation && (!job.done || job.chunks.length)) {
-      if(!job.chunks.length){await new Promise(resolve=>{job.wake=resolve;});continue;}
-      const bytes=job.chunks.shift();
+      // Build a small reserve of audio, then play adjacent PCM samples in
+      // one WAV. Keep the known-working HTMLAudio playback path.
+      const target=Math.min(2.5,this.streamBufferSeconds+this.streamUnderruns*0.35);
+      if(!job.done && bufferedSeconds(job.chunks)<target){
+        if(played&&!job.chunks.length){this.streamUnderruns++;played=false;}
+        await new Promise(resolve=>{job.wake=resolve;});continue;
+      }
+      if(!job.chunks.length)break;
+      const bytes=takePcmBatch(job.chunks,target);
       if(!(bytes instanceof Uint8Array) || bytes.length<44)
         throw Error('Mya voice returned an empty WAV chunk');
       this.spokenText=job.text;
       await this._playBytes(bytes,generation);
+      played=true;
     }
-    await job.task;
+    if(generation===this.generation)await job.task;
     if(this.currentStreaming===job)this.currentStreaming=null;
     if(job.failed && generation===this.generation)throw job.failed;
   }
@@ -232,6 +291,9 @@ export class MyaVoicePlayer {
     this.inputPaused=false;
     const wake=this.resumeInput;this.resumeInput=null;wake?.();
     this.queue=[];
+    for(const job of [this.currentStreaming,this.prefetchedStreaming]){
+      if(job?.wake){const wake=job.wake;job.wake=null;wake();}
+    }
     this.currentStreaming=null;this.prefetchedStreaming=null;
     this.streamOpen=false;
     // Cancel pending synthesis; stale completion will not be played.
