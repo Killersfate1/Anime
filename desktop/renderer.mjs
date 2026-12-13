@@ -888,6 +888,7 @@ async function loadSettings() {
 }
 async function saveSettings() {
   try {
+    await voiceSelectionPending;
     if (ui('adult-mode').checked && !currentSettings.adultMode &&
         !confirm('Sexual mode is for adults 18+ only. Enable consensual adult conversation on this computer?')) {
       ui('adult-mode').checked = false;
@@ -1122,15 +1123,41 @@ ui('start-watch').addEventListener('click', startWatching);
 ui('stop-watch').addEventListener('click', stopWatching);
 ui('save-settings').addEventListener('click', saveSettings);
 let voiceRefreshTimer=null;
+let voiceSelectionPending=Promise.resolve();
+function saveVoiceSelection() {
+  // Capture only the voice controls. Changing a voice must not save
+  // unrelated settings or reload the entire settings form.
+  const selection={
+    voiceMode:ui('voice-mode').value,
+    voiceName:ui('voice-name').value,
+    voiceSpeed:Number(ui('voice-speed').value),
+    qwenVoiceDescription:ui('qwen-voice-description').value
+  };
+  const task=voiceSelectionPending.then(async()=>{
+    const changed=Object.keys(selection).some(key=>selection[key]!==currentSettings[key]);
+    if(changed){
+      await interruptMya();
+      currentSettings=await api.updateSettings(selection);
+    }
+    await refreshNeuralVoice();
+    return currentSettings;
+  });
+  // One failed write must not block subsequent selections.
+  voiceSelectionPending=task.catch(()=>{});
+  return task;
+}
 function showNeuralVoiceStatus(status) {
-  const qwen=currentSettings.voiceMode==='qwen';
+  const mode=currentSettings.voiceMode;
+  const qwen=mode==='qwen',system=mode==='system';
+  const voiceLabel=ui('voice-name').selectedOptions[0]?.textContent||currentSettings.voiceName;
   clearTimeout(voiceRefreshTimer);
   ui('qwen-voice-description').closest('label').hidden=!qwen;
-  ui('voice-name').closest('label').hidden=qwen;
-  ui('voice-speed').closest('label').hidden=qwen;
+  ui('voice-name').closest('label').hidden=qwen||system;
+  ui('voice-speed').closest('label').hidden=qwen||system;
+  ui('install-voice').hidden=system;
   ui('install-voice').textContent=qwen?'Load Qwen voice':'Install neural voice';
-  ui('neural-voice-status').textContent = status.ready
-    ? (qwen?'Qwen VoiceDesign ready locally':'Kokoro voice ready locally')
+  ui('neural-voice-status').textContent = system ? 'Windows system voice selected' : status.ready
+    ? (qwen?'Qwen VoiceDesign ready locally':'Kokoro ready · '+voiceLabel+' · '+currentSettings.voiceSpeed+'×')
     : status.loading || status.state === 'installing' || status.state === 'loading'
       ? (status.message || (qwen?'Preparing Qwen VoiceDesign on the GPU…':'Preparing Mya voice…'))
       : status.error || status.lastError
@@ -1140,12 +1167,16 @@ function showNeuralVoiceStatus(status) {
   // A missing Kokoro model must not disable testing the built-in Windows
   // speech fallback. Both paths are testable without a chat response.
   ui('preview-neural-voice').disabled = false;
-  ui('preview-neural-voice').textContent = status.ready ? 'Hear Mya\'s voice' : 'Test Windows voice';
+  ui('preview-neural-voice').textContent = system ? 'Test Windows voice' : 'Preview selected voice';
   if(!status.ready && (status.loading || status.state==='installing' || status.state==='loading'))
     voiceRefreshTimer=setTimeout(refreshNeuralVoice,1200);
 }
 async function refreshNeuralVoice() {
-  try { showNeuralVoiceStatus(await api.neuralVoiceStatus()); }
+  try {
+    const mode=currentSettings.voiceMode;
+    const status=await api.neuralVoiceStatus();
+    if(currentSettings.voiceMode===mode)showNeuralVoiceStatus(status);
+  }
   catch(error) { ui('neural-voice-status').textContent = 'Voice status error: ' + error.message; }
 }
 async function refreshListeningStatus() {
@@ -1186,12 +1217,14 @@ ui('install-voice').addEventListener('click', async () => {
   } catch(error) { toast('Voice installation failed: ' + error.message); }
   finally { clearInterval(poll); await refreshNeuralVoice(); }
 });
-ui('voice-mode').addEventListener('change',async()=>{
-  await saveSettings(); await refreshNeuralVoice();
-});
+for(const id of ['voice-mode','voice-name','voice-speed','qwen-voice-description']){
+  ui(id).addEventListener('change',()=>{
+    saveVoiceSelection().catch(error=>toast('Voice selection failed: '+error.message));
+  });
+}
 ui('preview-neural-voice').addEventListener('click', async () => {
   try {
-    await saveSettings();
+    await saveVoiceSelection();
     if (!currentSettings.voiceEnabled) {
       const detail = 'Enable “Speak Mya’s replies aloud” to test the voice.';
       ui('neural-voice-status').textContent = detail;
@@ -1204,11 +1237,28 @@ ui('preview-neural-voice').addEventListener('click', async () => {
       toast(detail);
       return;
     }
-    const neuralReady = currentSettings.voiceMode !== 'system' && (await api.neuralVoiceStatus()).ready;
-    ui('neural-voice-status').textContent = neuralReady
-      ? currentSettings.voiceMode==='qwen'?'Testing Qwen VoiceDesign output…':'Testing Kokoro voice output…'
-      : 'Testing Windows speech fallback (selected voice not ready)…';
-    await say('Hey! It’s Mya. How does my voice sound? I’m excited to talk with you!');
+    const text='Hey! It’s Mya. How does my voice sound? I’m excited to talk with you!';
+    await interruptMya();
+    const selectedMode=currentSettings.voiceMode;
+    const selectedVoice=currentSettings.voiceName;
+    if(selectedMode==='system'){
+      ui('neural-voice-status').textContent='Testing Windows system voice…';
+      if(!speechSession.speak(text,{enabled:true}))throw Error('Windows voice unavailable');
+      return;
+    }
+    let status=await api.neuralVoiceStatus();
+    if(!status.ready && status.installed){
+      ui('neural-voice-status').textContent='Loading selected voice locally…';
+      status=await api.loadNeuralVoice();
+    }
+    if(currentSettings.voiceMode!==selectedMode||currentSettings.voiceName!==selectedVoice)return;
+    if(!status.ready)throw Error(status.error||status.lastError||'Selected voice is not installed. Use Install neural voice / Load Qwen voice first.');
+    ui('neural-voice-status').textContent=selectedMode==='qwen'
+      ? 'Previewing Qwen VoiceDesign…' : 'Previewing Kokoro · '+selectedVoice+'…';
+    neuralVoicePlayer.useStreamingSynthesis=selectedMode==='qwen';
+    // Do not fall back to Windows for a neural voice preview: the user
+    // must hear the selected model or get a meaningful error.
+    await neuralVoicePlayer.speak(text);
   } catch (error) {
     const detail = 'Voice preview failed: ' + (error?.message || String(error));
     ui('neural-voice-status').textContent = detail;

@@ -538,7 +538,13 @@ function registerIpc() {
       accurateLipSyncVerified: false
     };
   });
-  ipcMain.handle('mya:voice-status', () => currentSettings().voiceMode==='qwen'?qwenVoice.status():neuralVoice.status());
+  ipcMain.handle('mya:voice-status', () => {
+    const settings=currentSettings();
+    if(settings.voiceMode==='system')return {ready:true,installed:true,engine:'windows'};
+    return settings.voiceMode==='qwen'
+      ? {...qwenVoice.status(),selectedEngine:'qwen'}
+      : {...neuralVoice.status(),selectedEngine:'kokoro',selectedVoice:settings.voiceName,selectedSpeed:settings.voiceSpeed};
+  });
   ipcMain.handle('mya:voice-install', async event => {
     if (!window || event.sender.id !== window.webContents.id)
       return { error: 'Unauthorized voice installation request' };

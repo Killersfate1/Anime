@@ -68,3 +68,13 @@ test('stop is safe and releases all pending voice workers',async t=>{
   assert.equal(voice.status().ready,false);
   assert.equal(worker.terminated,true);
 });
+
+test('changing Kokoro voices uses the new voice and speed without reloading the model',async t=>{
+  const voice=fresh(t);await voice.init({allowDownload:true});
+  await voice.synthesize('Same test phrase',{voice:'af_heart',speed:1});
+  await voice.synthesize('Same test phrase',{voice:'bf_emma',speed:1.15});
+  const requests=voice.worker.messages.filter(x=>x.type==='speak');
+  assert.deepEqual(requests.map(x=>[x.voice,x.speed]),[['af_heart',1],['bf_emma',1.15]]);
+  assert.equal(voice.worker.messages.filter(x=>x.type==='init').length,1);
+  voice.stop();
+});
