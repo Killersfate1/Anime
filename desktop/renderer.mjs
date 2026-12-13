@@ -23,6 +23,7 @@ let walkDirection = 1;
 let walkBaseYaw = 0;
 let walkCameraPending = false;
 const mic = new MyaContinuousConversation(api, {
+  isPlaybackActive: () => !ui('mic-barge-in').checked && (neuralVoicePlayer.busy || speaking || speechSession.active),
   onLevel: level => {
     const db=20*Math.log10(Math.max(0.0001,level));
     ui('mic-level').value=Math.max(0,Math.min(100,(db+60)*100/60));
@@ -35,6 +36,7 @@ const mic = new MyaContinuousConversation(api, {
       idle: 'Microphone OFF · Click Listen to start a local continuous conversation',
       requesting: 'Requesting microphone permission…',
       listening: 'MICROPHONE ON · Listening locally for your voice · Stop releases it',
+      playback: 'MICROPHONE ON · Mya is speaking · Listening resumes automatically',
       hearing: 'MICROPHONE ON · Hearing you · Mya paused…',
       transcribing: 'MICROPHONE ON · Transcribing this turn locally…'
     };

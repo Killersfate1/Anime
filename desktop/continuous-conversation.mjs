@@ -20,16 +20,17 @@ export async function createCaptureAudioContext(AudioContextType=globalThis.Audi
 }
 
 export class MyaContinuousConversation {
-  constructor(bridge, {onStatus=()=>{}, onText=()=>{}, onError=()=>{}, onSpeechStart=()=>{}, onSpeechRejected=()=>{}, onLevel=()=>{}, onCapture=()=>{}}={}) {
-    Object.assign(this, {bridge,onStatus,onText,onError,onSpeechStart,onSpeechRejected,onLevel,onCapture});
+  constructor(bridge, {onStatus=()=>{}, onText=()=>{}, onError=()=>{}, onSpeechStart=()=>{}, onSpeechRejected=()=>{}, onLevel=()=>{}, onCapture=()=>{}, isPlaybackActive=()=>false}={}) {
+    Object.assign(this, {bridge,onStatus,onText,onError,onSpeechStart,onSpeechRejected,onLevel,onCapture,isPlaybackActive});
     this.state='idle'; this.generation=0; this.gate=new VoiceActivityGate();
     this.queue=[]; this.preRoll=[]; this.turn=null; this.draining=null;
     this.sampleRate=16000; this.sampleCount=0; this.transcripts=[];
     this.turnSerial=0; this.lastFrame=0; this.levelAt=0; this.watchdog=null; this.stopping=null;
+    this.playbackBlocked=false; this.playbackHoldUntil=0;
   }
   status() {
     if (this.state==='idle' || this.state==='requesting') return;
-    this.state=this.turn?'hearing':this.queue.length||this.draining?'transcribing':'listening';
+    this.state=this.turn?'hearing':this.queue.length||this.draining?'transcribing':this.playbackBlocked?'playback':'listening';
     this.onStatus(this.state);
   }
   async start() {
@@ -91,6 +92,18 @@ export class MyaContinuousConversation {
     let energy=0; for (const x of samples) energy+=x*x;
     const level=Math.sqrt(energy/samples.length);
     if(now-this.levelAt>=80) { this.levelAt=now; this.onLevel(level); }
+    // Do not mistake speaker leakage for a user interrupt. Keep the
+    // capture graph open and the meter live, but discard audio during
+    // playback (including streaming gaps) and a short acoustic tail.
+    // A user may explicitly opt into voice barge-in in the renderer.
+    if(this.isPlaybackActive())this.playbackHoldUntil=now+350;
+    const blocked=now<this.playbackHoldUntil && !this.turn;
+    if(blocked) {
+      this.gate.reset(); this.preRoll=[];
+      if(!this.playbackBlocked){this.playbackBlocked=true;this.status();}
+      return;
+    }
+    if(this.playbackBlocked){this.playbackBlocked=false;this.status();}
     const event=this.gate.push(level,now);
     if (!this.turn) {
       this.preRoll.push(samples);
@@ -166,6 +179,7 @@ export class MyaContinuousConversation {
     const recognizing=!!this.draining; ++this.generation; this.state='idle';
     if(this.watchdog!==null)clearInterval(this.watchdog); this.watchdog=null;
     this.gate.reset(); this.turn=null; this.preRoll=[]; this.queue=[]; this.transcripts=[]; this.sampleCount=0; this.draining=null;
+    this.playbackBlocked=false; this.playbackHoldUntil=0;
     if(this.node) {
       if(this.node.port)this.node.port.onmessage=null;
       else this.node.onaudioprocess=null;

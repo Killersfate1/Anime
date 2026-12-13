@@ -103,3 +103,22 @@ test('live meter updates from incoming PCM and resets on stop',async()=>{
   mic.state='listening';feed(mic,0.02,160);
   assert.ok(levels.some(x=>x>0.019));await mic.stop();assert.equal(levels.at(-1),0);
 });
+
+test('speaker leakage and streaming gaps do not interrupt speech in stable playback mode',async()=>{
+  let playing=true,transcriptions=0;const texts=[],starts=[],levels=[],states=[];
+  const mic=new MyaContinuousConversation({transcribeMicrophone:async()=>{transcriptions++;return {text:'actual user'};},disarmMicrophone(){}},
+    {isPlaybackActive:()=>playing,onSpeechStart:()=>starts.push(true),onText:t=>texts.push(t),onLevel:v=>levels.push(v),onStatus:s=>states.push(s)});
+  mic.state='listening';
+  feed(mic,0.12,500);feed(mic,0,500);feed(mic,0.12,400);feed(mic,0,800);await tick();
+  assert.equal(transcriptions,0);assert.equal(starts.length,0);assert.ok(levels.some(v=>v>0.1));assert.ok(states.includes('playback'));
+  playing=false;feed(mic,0.12,300);feed(mic,0,100);await tick();
+  assert.equal(starts.length,0);
+  feed(mic,0.1,400);feed(mic,0,800);await tick();
+  assert.equal(transcriptions,1);assert.deepEqual(texts,['actual user']);assert.equal(mic.state,'listening');
+  await mic.stop();
+});
+test('stop clears playback suppression for the next listening session',async()=>{
+  const mic=new MyaContinuousConversation({disarmMicrophone(){}},{isPlaybackActive:()=>true});
+  mic.state='listening';feed(mic,0.1,400);assert.equal(mic.state,'playback');
+  await mic.stop();assert.equal(mic.playbackBlocked,false);assert.equal(mic.playbackHoldUntil,0);
+});
