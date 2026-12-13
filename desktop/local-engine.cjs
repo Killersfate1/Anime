@@ -287,7 +287,7 @@ class MyaLocalEngine {
     }
     return this.status();
   }
-  async complete(messages, { signal, numPredict = 350, temperature = 0.7, onDelta = null } = {}) {
+  async complete(messages, { signal, numPredict = 350, temperature = 0.7, onDelta = null, sampling = null } = {}) {
     if (this.state !== 'ready' || !this.child)
       throw new Error(this.state === 'starting'
         ? 'Mya is waking up. Her local language model is still loading.'
@@ -302,6 +302,11 @@ class MyaLocalEngine {
       max_tokens: Math.min(1400, Math.max(40, Number(numPredict) || 350)),
       stream: !!onDelta
     };
+    if(sampling && typeof sampling==='object'){
+      if(Number.isFinite(sampling.top_p))request.top_p=Math.max(0.1,Math.min(1,sampling.top_p));
+      if(Number.isFinite(sampling.top_k))request.top_k=Math.max(1,Math.min(100,Math.round(sampling.top_k)));
+      if(Number.isFinite(sampling.repeat_penalty))request.repeat_penalty=Math.max(1,Math.min(1.5,sampling.repeat_penalty));
+    }
     const response = await this.fetchImpl(this.baseUrl + '/v1/chat/completions', {
       method: 'POST', headers: {
         'Content-Type':'application/json',

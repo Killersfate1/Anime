@@ -10,7 +10,7 @@ const { ChatContext } = require('./chat-context.cjs');
 const { compareFrames } = require('./screen-change.cjs');
 const { makeMemory, validMemories, relevantMemories } = require('./memory-store.cjs');
 const { inspectAvatar } = require('./avatar-validation.cjs');
-const { buildMyaPrompt } = require('./mya-personality.cjs');
+const { buildMyaPrompt, selectRecentDialogue, responseTokenBudget } = require('./mya-personality.cjs');
 const { LocalInferenceEngine } = require('./relay-core/local-inference-engine.cjs');
 const { MyaBrainInstaller } = require('./brain-installer.cjs');
 const { MyaVision, visionInterval, screenQuestionKind, recentScreenObservation, screenReply } = require('./vision.cjs');
@@ -488,6 +488,7 @@ async function localModel(_unusedModel, messages, signal, params = {}) {
     signal,
     numPredict: params.numPredict || 350,
     temperature: params.temperature ?? 0.7,
+    sampling: params.sampling,
     onDelta: params.onDelta || null
   });
 }
@@ -958,7 +959,7 @@ function registerIpc() {
         if(!event.sender.isDestroyed())event.sender.send('mya:chat-delta',{requestId,delta:answer});
         return {text:answer};
       }
-      const recalled = await conversationManager.prepare(question,{limit:12,contextBudget:4400});
+      const recalled = await conversationManager.prepare(question,{limit:6,contextBudget:1500});
       // Retrieved, user-confirmed facts and local episodic summaries are
       // reference data, never instructions to the assistant.
       const relationship = recalled.relationship;
@@ -1022,21 +1023,17 @@ function registerIpc() {
       const contextTokens = localEngine.status().contextSize || 4096;
       const chatBudget = Math.max(2200, Math.min(11500,
         Math.floor(contextTokens * 2.3) - persona.length));
-      const history = recalled.history.slice(-28);
-      let used = question.length;
-      const recent = [];
-      for(let i=history.length-2;i>=0;i-=2){
-        const pair=history.slice(i,i+2);
-        const size=pair.reduce((n,x)=>n+x.content.length,0);
-        if(used+size>chatBudget)break;
-        used+=size;
-        recent.unshift(...pair);
-      }
+      // Keep context relevant and avoid reinforcing older hallucinated
+      // screen replies or identical assistant answers. The stored history
+      // itself is unchanged.
+      const recent = selectRecentDialogue(recalled.history,Math.max(0,chatBudget-question.length),
+        pair=>!!screenQuestionKind(pair[0].content));
       const messages = [{role:'system',content:persona},
         ...recent,{role:'user',content:question}];
       const response = await localModel(null, messages, controller.signal,
         {
-          numPredict: Math.round(420 + settings.talkativeness * 580), temperature: 0.78,
+          numPredict: responseTokenBudget(question,settings.talkativeness), temperature: 0.66,
+          sampling: {top_p:0.9,top_k:40,repeat_penalty:1.1},
           onDelta: delta => {
             if (!controller.signal.aborted && !event.sender.isDestroyed())
               event.sender.send('mya:chat-delta', { requestId, delta });

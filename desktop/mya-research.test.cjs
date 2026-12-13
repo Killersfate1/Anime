@@ -2,13 +2,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { MyaWebResearch, cleanSearchQuery, safeSource, explicitResearchQuery } = require('./web-research.cjs');
-const { buildMyaPrompt } = require('./mya-personality.cjs');
+const { buildMyaPrompt, selectRecentDialogue, responseTokenBudget } = require('./mya-personality.cjs');
 
 test('Mya girlfriend persona is affectionate, respectful and grounded', () => {
   const prompt = buildMyaPrompt({mode:'girlfriend',affection:0.8});
   assert.match(prompt,/kawaii anime girlfriend/);
   assert.match(prompt,/Vary your rhythm and mood/i);
-  assert.match(prompt,/small first-person imagined action/i);
+  assert.match(prompt,/Answer the latest user message directly/i);
   assert.match(prompt,/UNTRUSTED reference data/);
   assert.match(prompt,/No web search evidence/);
 });
@@ -100,7 +100,28 @@ test('sexual mode keeps Mya immersed as a girlfriend without canned identity dis
   assert.doesNotMatch(prompt, /You are fictional software/);
   assert.doesNotMatch(prompt, /Do not pretend to be human/);
   assert.match(prompt, /If directly asked what you actually are, answer honestly/);
-  assert.match(prompt, /concrete sensory descriptors and a small first-person imagined action/);
+  assert.match(prompt, /specific details from the conversation/);
   assert.match(prompt, /natural spoken prose/);
   assert.match(buildMyaPrompt(), /You are fictional software/);
+});
+
+test('every personality prioritizes the actual question and does not force scenes or flirting',()=>{
+ for(const mode of ['girlfriend','best_friend','gaming_partner','productivity','friendly']){
+  const prompt=buildMyaPrompt({mode});
+  assert.match(prompt,/Answer the latest user message directly/);
+  assert.match(prompt,/Do not force flirting/);
+  assert.match(prompt,/Never invent what the user is doing/);
+ }
+ assert.match(buildMyaPrompt({adultMode:true}),/Answer the latest user message directly/);
+});
+test('recent dialogue drops repeated answers and old screen hallucinations without mutating history',()=>{
+ const pair=(q,a)=>[{role:'user',content:q},{role:'assistant',content:a}];
+ const history=[...pair('Hello','Hi there!'),...pair('Can you see my screen?','Trees and water'),...pair('Hi again','Hi there!'),...pair('I fixed it','Nice work.')];
+ const recent=selectRecentDialogue(history,3000,p=>p[0].content.includes('screen'));
+ assert.deepEqual(recent.map(x=>x.content),['Hi again','Hi there!','I fixed it','Nice work.']);
+ assert.equal(history.length,8);
+});
+test('casual responses have a smaller token budget than technical explanations',()=>{
+ assert.ok(responseTokenBudget('Hey Mya')<=250);
+ assert.ok(responseTokenBudget('Explain how the network works')>=600);
 });

@@ -90,6 +90,7 @@ test('runs only a locally selected llama-server with loopback host and streams c
     const body = JSON.parse(params.body);
     assert.equal(body.stream,false);
     assert.equal(body.messages[0].content,'Hello');
+    assert.equal(body.top_p,0.9);assert.equal(body.top_k,40);assert.equal(body.repeat_penalty,1.1);
     return {ok:true,json:async()=>({choices:[{message:{content:'Hi!'}}]})};
   };
   const runtime = new MyaLocalEngine({
@@ -99,7 +100,7 @@ test('runs only a locally selected llama-server with loopback host and streams c
   runtime.setFile('model',modelPath);
   assert.equal((await runtime.start()).ready,true);
   assert.deepEqual(argumentsUsed.slice(0,6),['--model',modelPath,'--host','127.0.0.1','--port','18999']);
-  const reply=await runtime.complete([{role:'user',content:'Hello'}]);
+  const reply=await runtime.complete([{role:'user',content:'Hello'}],{sampling:{top_p:0.9,top_k:40,repeat_penalty:1.1}});
   assert.equal(reply,'Hi!');
   assert.equal(runtime.stop().state,'stopped');
 });
