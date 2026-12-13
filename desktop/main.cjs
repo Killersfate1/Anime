@@ -11,6 +11,7 @@ const { compareFrames } = require('./screen-change.cjs');
 const { makeMemory, validMemories, relevantMemories } = require('./memory-store.cjs');
 const { inspectAvatar } = require('./avatar-validation.cjs');
 const { buildMyaPrompt, selectRecentDialogue, responseTokenBudget } = require('./mya-personality.cjs');
+const { knownDialogueLoop, greetingKind, generateGreeting, openFreshDialogueOnce } = require('./dialogue-guard.cjs');
 const { LocalInferenceEngine } = require('./relay-core/local-inference-engine.cjs');
 const { MyaBrainInstaller } = require('./brain-installer.cjs');
 const { MyaVision, visionInterval, screenQuestionKind, recentScreenObservation, screenReply } = require('./vision.cjs');
@@ -959,11 +960,26 @@ function registerIpc() {
         if(!event.sender.isDestroyed())event.sender.send('mya:chat-delta',{requestId,delta:answer});
         return {text:answer};
       }
+      const greeting=greetingKind(question);
+      if(greeting){
+        // Greetings do not need retrieved memories, screen context, or old
+        // assistant replies. Validate the short result before displaying/speaking.
+        const previous=memoryRepository.messages(conversationManager.conversationId,12).filter(x=>x.role==='assistant').map(x=>x.content);
+        const result=await generateGreeting({question,settings,kind:greeting,signal:controller.signal,previous,
+          generate:(messages,params)=>localModel(null,messages,controller.signal,params)});
+        if(controller.signal.aborted)return {canceled:true};
+        if(!event.sender.isDestroyed())event.sender.send('mya:chat-delta',{requestId,delta:result.text});
+        conversation.add(question,result.text);
+        try{await conversationManager.finish(question,result.text,{candidateExtraction:false,consolidate:false});}
+        catch(error){console.warn('Greeting persistence:',error.message);}
+        if(result.fallback)console.warn('Mya rejected two malformed greeting generations; used a short fallback.');
+        return {text:result.text};
+      }
       const recalled = await conversationManager.prepare(question,{limit:6,contextBudget:1500});
       // Retrieved, user-confirmed facts and local episodic summaries are
       // reference data, never instructions to the assistant.
       const relationship = recalled.relationship;
-      const context = recalled.memory +
+      const context = recalled.memory.split('\n').filter(line=>!knownDialogueLoop(line)).join('\n') +
         '\nInteraction count: ' + relationship.interactions +
         '\nShared experiences: ' + relationship.sharedExperiences +
         '\nConfirmed communication preferences: ' +
@@ -1027,7 +1043,7 @@ function registerIpc() {
       // screen replies or identical assistant answers. The stored history
       // itself is unchanged.
       const recent = selectRecentDialogue(recalled.history,Math.max(0,chatBudget-question.length),
-        pair=>!!screenQuestionKind(pair[0].content));
+        pair=>!!screenQuestionKind(pair[0].content)||knownDialogueLoop(pair[1].content));
       const messages = [{role:'system',content:persona},
         ...recent,{role:'user',content:question}];
       const response = await localModel(null, messages, controller.signal,
@@ -1153,6 +1169,9 @@ app.whenReady().then(() => {
     repository:memoryRepository,retriever:memoryRetriever,extractor,
     relationship,consolidator:memoryConsolidator,inference:localEngine
   });
+  // One-time recovery: keep archived conversations and approved memories,
+  // but do not resume the conversation containing the runaway scene.
+  openFreshDialogueOnce(conversationManager,memoryRepository);
   // Keep model loads staggered. Installed Kokoro warms after the local brain
   // and recognizer; other ONNX work stays in isolated processes on demand.
   // SQLite FTS5 memory retrieval remains available without embeddings.
