@@ -1,4 +1,5 @@
 import { recordedBlobToWav } from './pcm-wav.mjs';
+export { MyaContinuousConversation } from './continuous-conversation.mjs';
 
 // Explicit push-to-talk only. This controller never records in background.
 // Stop is available at any time; all microphone tracks are closed promptly.

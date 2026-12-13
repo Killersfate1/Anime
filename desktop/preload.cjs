@@ -1,4 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
+let nextVoiceStreamId = 0;
 
 // Explicit allowlist. The renderer has no Node.js or filesystem access.
 contextBridge.exposeInMainWorld('mya', Object.freeze({
@@ -23,6 +24,20 @@ contextBridge.exposeInMainWorld('mya', Object.freeze({
   installNeuralVoice: () => ipcRenderer.invoke('mya:voice-install'),
   loadNeuralVoice: () => ipcRenderer.invoke('mya:voice-load'),
   synthesizeNeuralVoice: (text) => ipcRenderer.invoke('mya:voice-synthesize', text),
+  synthesizeNeuralVoiceStream: async (text, onChunk) => {
+    const id=++nextVoiceStreamId;
+    const handler=(_event,payload)=>{
+      if(payload?.id===id)onChunk(payload.bytes);
+    };
+    ipcRenderer.on('mya:voice-audio-chunk',handler);
+    try {
+      const result=await ipcRenderer.invoke('mya:voice-synthesize-stream',{id,text});
+      if(result?.error)throw Error(result.error);
+      return result;
+    } finally {
+      ipcRenderer.removeListener('mya:voice-audio-chunk',handler);
+    }
+  },
   stopNeuralVoice: () => ipcRenderer.invoke('mya:voice-stop-speech'),
   brainInstallStatus: () => ipcRenderer.invoke('mya:brain-install-status'),
   installBrain: (tier) => ipcRenderer.invoke('mya:brain-install',tier),
@@ -39,7 +54,7 @@ contextBridge.exposeInMainWorld('mya', Object.freeze({
     ipcRenderer.on('mya:chat-delta', handler);
     return () => ipcRenderer.removeListener('mya:chat-delta', handler);
   },
-  askLocalAI: (question, requestId) => ipcRenderer.invoke('mya:chat', question, requestId),
+  askLocalAI: (question, requestId, localOnly = false) => ipcRenderer.invoke('mya:chat', question, requestId, localOnly === true),
   openResearchSource: (url) => ipcRenderer.invoke('mya:open-source', url),
   clearSessionChat: () => ipcRenderer.invoke('mya:chat-clear'),
   settings: () => ipcRenderer.invoke('mya:settings'),

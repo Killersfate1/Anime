@@ -9,10 +9,12 @@ const {ConversationManager}=require('./conversation-manager.cjs');
 const {RelationshipStateManager}=require('./relationship-state-manager.cjs');
 function fresh(t){
   const folder=fs.mkdtempSync(path.join(os.tmpdir(),'relay-mem-'));
-  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
   const filename=path.join(folder,'relay.sqlite');
   const db=new MemoryRepository(filename);
   t.after(()=>{try{db.close();}catch{}});
+  // On Windows the SQLite handle must close before Temp cleanup attempts to
+  // unlink the WAL database files. Node runs test hooks in registration order.
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
   return {db,filename};
 }
 test('SQLite persists approved facts and complete conversations between launches',t=>{

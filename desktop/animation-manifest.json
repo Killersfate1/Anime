@@ -7,6 +7,18 @@
     "file": "@KA_Idle02_LookLeftAndRight.FBX",
     "loop": false
   },
+  "LookAtHands": {
+    "file": "@KA_Idle03_LookAtHands.FBX",
+    "loop": false
+  },
+  "LeanForward": {
+    "file": "@KA_Idle12_LeaningForward.FBX",
+    "loop": false
+  },
+  "HandOnHip": {
+    "file": "@KA_Idle43_HandOnHip.FBX",
+    "loop": false
+  },
   "Waiting": {
     "file": "@KA_Idle09_Waiting.FBX",
     "loop": true
@@ -17,6 +29,10 @@
   },
   "Talk": {
     "file": "@KA_Idle50_StandingTalk1_1.FBX",
+    "loop": true
+  },
+  "TalkAlt": {
+    "file": "@KA_Idle51_StandingTalk1_2.FBX",
     "loop": true
   },
   "Think": {
@@ -46,5 +62,30 @@
   "Wave": {
     "file": "@KA_Idle45_WaveHandSlightly.FBX",
     "loop": false
+  },
+  "BaseIdle": {
+    "file": "Idle/A_Idle_Standing_Femn.fbx",
+    "loop": true,
+    "source": "synty"
+  },
+  "Walk": {
+    "file": "Locomotion/Walk/A_Walk_F_Femn.fbx",
+    "loop": true,
+    "source": "synty"
+  },
+  "Run": {
+    "file": "Locomotion/Run/A_Run_F_Femn.fbx",
+    "loop": true,
+    "source": "synty"
+  },
+  "WalkStart": {
+    "file": "Transitions/Idle_ToWalk/A_Idle_ToWalkF_Femn.fbx",
+    "loop": false,
+    "source": "synty"
+  },
+  "WalkStop": {
+    "file": "Transitions/Walk_ToIdle/A_Walk_ToIdleF_RFoot_Femn.fbx",
+    "loop": false,
+    "source": "synty"
   }
 }

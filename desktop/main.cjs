@@ -21,10 +21,10 @@ const { ConversationManager } = require('./relay-core/conversation-manager.cjs')
 const { RelationshipStateManager } = require('./relay-core/relationship-state-manager.cjs');
 const { LocalEmbeddingProvider } = require('./relay-core/local-embedding-provider.cjs');
 const { MyaNeuralVoice } = require('./neural-voice.cjs');
+const { MyaQwenVoice, DEFAULT_DESCRIPTION } = require('./qwen-voice.cjs');
 const { MyaLocalListening } = require('./local-listening.cjs');
 const { MyaWebResearch, explicitResearchQuery, shouldConsiderAutoresearch, cleanSearchQuery } = require('./web-research.cjs');
 const canonicalAvatar = require('./avatar-manifest.json');
-const kawaiiClips = require('./animation-manifest.json');
 
 // Optional safe fallback for Windows GPU-driver failures:
 // PowerShell: $env:MYA_SOFTWARE_RENDERING='1'; npm start
@@ -51,6 +51,7 @@ const DEFAULTS = Object.freeze({
   talkativeness: 0.90,
   voiceEnabled: true,
   voiceMode: 'neural',
+  qwenVoiceDescription: DEFAULT_DESCRIPTION,
   voiceName: 'af_heart',
   voiceSpeed: 1,
   economyMode: false,
@@ -59,6 +60,7 @@ const DEFAULTS = Object.freeze({
   affection: 0.95,
   flirtation: 0.95,
   matureBanter: true,
+  adultMode: false,
   webEnabled: false,
   webProvider: 'wikipedia',
   autoResearch: true,
@@ -115,6 +117,7 @@ let memoryRetriever = null;
 let memoryConsolidator = null;
 let embeddingProvider = null;
 let neuralVoice = null;
+let qwenVoice = null;
 let localListening = null;
 let activeChat = null;
 const webResearch = new MyaWebResearch();
@@ -176,7 +179,9 @@ function currentSettings() {
   return {
     talkativeness: Number.isFinite(originalTalk) ? Math.min(1, Math.max(0, originalTalk)) : DEFAULTS.talkativeness,
     voiceEnabled: raw.voiceEnabled === false ? false : true,
-    voiceMode: raw.voiceMode === 'system' ? 'system' : 'neural',
+    voiceMode: ['system','neural','qwen'].includes(raw.voiceMode) ? raw.voiceMode : 'neural',
+    qwenVoiceDescription: typeof raw.qwenVoiceDescription==='string' && raw.qwenVoiceDescription.trim()
+      ? raw.qwenVoiceDescription.trim().slice(0,500) : DEFAULT_DESCRIPTION,
     voiceName: ['af_heart','af_bella','af_nicole','af_sarah','af_kore','af_sky','bf_emma','bf_lily'].includes(raw.voiceName)
       ? raw.voiceName : DEFAULTS.voiceName,
     voiceSpeed: Number.isFinite(raw.voiceSpeed)
@@ -187,6 +192,7 @@ function currentSettings() {
     affection: Number.isFinite(originalAffection) ? Math.min(1,Math.max(0,originalAffection)) : DEFAULTS.affection,
     flirtation: Number.isFinite(raw.flirtation) ? Math.min(1,Math.max(0,raw.flirtation)) : DEFAULTS.flirtation,
     matureBanter: raw.matureBanter === false ? false : DEFAULTS.matureBanter,
+    adultMode: raw.adultMode === true,
     webEnabled: raw.webEnabled === true,
     webProvider: raw.webProvider === 'brave' ? 'brave' : 'wikipedia',
     autoResearch: raw.autoResearch !== false,
@@ -484,33 +490,52 @@ function registerIpc() {
       accurateLipSyncVerified: false
     };
   });
-  ipcMain.handle('mya:voice-status', () => neuralVoice.status());
+  ipcMain.handle('mya:voice-status', () => currentSettings().voiceMode==='qwen'?qwenVoice.status():neuralVoice.status());
   ipcMain.handle('mya:voice-install', async event => {
     if (!window || event.sender.id !== window.webContents.id)
       return { error: 'Unauthorized voice installation request' };
-    try { return await neuralVoice.init({allowDownload:true}); }
-    catch(error) { return { ...neuralVoice.status(), error:error.message }; }
+    try { return currentSettings().voiceMode==='qwen' ? await qwenVoice.load() : await neuralVoice.init({allowDownload:true}); }
+    catch(error) { return { ...(currentSettings().voiceMode==='qwen'?qwenVoice.status():neuralVoice.status()), error:error.message }; }
   });
   ipcMain.handle('mya:voice-load', async () => {
-    try { return await neuralVoice.init({allowDownload:false}); }
-    catch(error) { return { ...neuralVoice.status(), error:error.message }; }
+    try { return currentSettings().voiceMode==='qwen' ? await qwenVoice.load() : await neuralVoice.init({allowDownload:false}); }
+    catch(error) { return { ...(currentSettings().voiceMode==='qwen'?qwenVoice.status():neuralVoice.status()), error:error.message }; }
   });
   ipcMain.handle('mya:voice-synthesize', async (event, raw) => {
     if (!window || event.sender.id !== window.webContents.id)
       return { error:'Unauthorized voice request' };
     const settings = currentSettings();
-    if (settings.quietMode || !settings.voiceEnabled || settings.voiceMode !== 'neural')
+    if (settings.quietMode || !settings.voiceEnabled || settings.voiceMode === 'system')
       return { error:'Neural voice is disabled' };
     const spoken = cleanText(raw,1200);
     if (!spoken) return { error:'No speech text' };
     try {
-      return { bytes:await neuralVoice.synthesize(spoken, {
-        voice:settings.voiceName, speed:settings.voiceSpeed
-      }) };
+      return { bytes: settings.voiceMode==='qwen'
+        ? await qwenVoice.synthesize(spoken,settings.qwenVoiceDescription)
+        : await neuralVoice.synthesize(spoken, {voice:settings.voiceName,speed:settings.voiceSpeed}) };
     } catch(error) { return { error:error.message }; }
+  });
+  ipcMain.handle('mya:voice-synthesize-stream', async (event, raw) => {
+    if (!window || event.sender.id !== window.webContents.id)
+      return { error:'Unauthorized voice request' };
+    const settings = currentSettings();
+    if (settings.quietMode || !settings.voiceEnabled || settings.voiceMode !== 'qwen')
+      return { error:'Qwen voice is disabled' };
+    const spoken = cleanText(raw?.text,500);
+    const id = Number(raw?.id);
+    if (!spoken || !Number.isSafeInteger(id) || id < 1)
+      return { error:'Invalid voice stream request' };
+    try {
+      await qwenVoice.synthesizeStream(spoken,settings.qwenVoiceDescription,bytes=>{
+        if (!event.sender.isDestroyed())
+          event.sender.send('mya:voice-audio-chunk',{id,bytes});
+      });
+      return {ok:true};
+    } catch(error) { return {error:error.message}; }
   });
   ipcMain.handle('mya:voice-stop-speech', () => {
     neuralVoice?.cancelSpeech();
+    qwenVoice?.cancelSpeech();
     return { ok:true };
   });
   ipcMain.handle('mya:brain-install-status', () =>
@@ -526,22 +551,9 @@ function registerIpc() {
     return {ok:true};
   });
   ipcMain.handle('mya:engine-status', () => localEngine.status());
-  ipcMain.handle('mya:animation-list', () =>
-    Object.keys(kawaiiClips).filter(name => {
-      const file = path.join(__dirname, '..', 'Assets', 'KAWAII_ANIMATIOMS_100', 'Assets', 'Animations', kawaiiClips[name].file);
-      return fs.existsSync(file);
-    })
-  );
-  ipcMain.handle('mya:animation-read', (_event, name) => {
-    // No renderer-controlled paths: only exact, repository-shipped FBX clips.
-    if (typeof name !== 'string' || !Object.hasOwn(kawaiiClips, name)) return null;
-    const entry = kawaiiClips[name];
-    const file = path.join(__dirname, '..', 'Assets', 'KAWAII_ANIMATIOMS_100', 'Assets', 'Animations', entry.file);
-    if (!fs.existsSync(file)) return null;
-    const bytes = fs.readFileSync(file);
-    if (bytes.length > 30 * 1024 * 1024) throw new Error('Animation clip is too large');
-    return { name, loop: !!entry.loop, bytes: Uint8Array.from(bytes) };
-  });
+  const animations = require('./animation-assets.cjs');
+  ipcMain.handle('mya:animation-list', () => animations.animationList());
+  ipcMain.handle('mya:animation-read', (_event, name) => animations.readAnimation(name));
   ipcMain.handle('mya:mic-arm', (event) => {
     if (!window || event.sender.id !== window.webContents.id || currentSettings().quietMode) return false;
     micPermissionUntil = Date.now() + 20000;
@@ -874,7 +886,7 @@ function registerIpc() {
     conversationManager.startConversation();
     return { ok: true };
   });
-  ipcMain.handle('mya:chat', async (event, input, clientRequestId) => {
+  ipcMain.handle('mya:chat', async (event, input, clientRequestId, localOnly) => {
     const question = cleanText(input, 2000);
     if (!question) return { error: 'Enter a question' };
     if (chatBusy) return { error: 'Mya is still answering the previous message' };
@@ -908,7 +920,7 @@ function registerIpc() {
       let searchResult = null;
       // Research queries originate ONLY from the explicit user chat message.
       // Never send saved memories, screenshots, or tool outputs to web search.
-      if (settings.webEnabled) {
+      if (settings.webEnabled && localOnly !== true) {
         let query = explicitResearchQuery(question);
         if (!query && settings.autoResearch && shouldConsiderAutoresearch(question)) {
           try {
@@ -940,6 +952,7 @@ function registerIpc() {
         talkativeness: settings.talkativeness,
         flirtation: settings.flirtation,
         matureBanter: settings.matureBanter,
+        adultMode: settings.adultMode,
         memory: context,
         observation: visibleContext,
         research: sources
@@ -1025,6 +1038,15 @@ function registerIpc() {
 }
 app.whenReady().then(() => {
   if (!singleInstance) return;
+  // Retire the removed online provider and its saved credential without
+  // changing unrelated preferences or conversation history.
+  const savedSettings = safeJsonRead('settings.json', {});
+  if (['conversationProvider', 'convaiCharacterId', 'convaiKeyPresent'].some(key => Object.hasOwn(savedSettings, key))) {
+    for (const key of ['conversationProvider', 'convaiCharacterId', 'convaiKeyPresent']) delete savedSettings[key];
+    writeJsonAtomic('settings.json', savedSettings);
+  }
+  try { fs.unlinkSync(userFile('convai-credentials.json')); }
+  catch (error) { if (error.code !== 'ENOENT') console.warn('Online credential removal:', error.message); }
   localEngine = new LocalInferenceEngine({
     configPath: userFile('mya-local-engine.json'),
     runtimeDir: app.isPackaged
@@ -1067,19 +1089,36 @@ app.whenReady().then(() => {
     repository:memoryRepository,retriever:memoryRetriever,extractor,
     relationship,consolidator:memoryConsolidator,inference:localEngine
   });
-  // Do not eagerly load Whisper/Kokoro/embeddings at the same time as the
-  // local language model. ONNX loads only on demand in isolated subprocesses.
+  // Keep model loads staggered. Installed Kokoro warms after the local brain
+  // and recognizer; other ONNX work stays in isolated processes on demand.
   // SQLite FTS5 memory retrieval remains available without embeddings.
   localListening = new MyaLocalListening({dataDir:userFile('listening')});
   neuralVoice = new MyaNeuralVoice({ dataDir:userFile('voice') });
+  qwenVoice = new MyaQwenVoice({ dataDir:path.join(userFile('voice'),'qwen') });
   configurePermissions();
   registerIpc();
   createWindow();
   // One launch = one Mya AI. If the bundled/selected engine and GGUF exist,
   // Mya starts her own local brain with no additional app or server command.
-  if (localEngine.hasRuntime()) {
-    localEngine.start().catch(error =>
-      console.warn('Mya AI startup failed:', error.message));
+  const brainStartup = localEngine.hasRuntime()
+    ? localEngine.start().catch(error =>
+      console.warn('Mya AI startup failed:', error.message))
+    : Promise.resolve();
+  const listeningStartup = localListening.installed()
+    ? localListening.init({allowDownload:false}).catch(error =>
+      console.warn('Mya local listening startup failed:', error.message))
+    : Promise.resolve();
+  if (currentSettings().voiceMode==='neural' && currentSettings().voiceEnabled && neuralVoice.installed()) {
+    // Warm Kokoro after the brain and recognizer, avoiding three model loads
+    // at once. Its synthesize() path still handles an early first reply.
+    Promise.allSettled([brainStartup,listeningStartup]).then(() => {
+      if (currentSettings().voiceMode==='neural' && currentSettings().voiceEnabled)
+        return neuralVoice.init({allowDownload:false});
+    }).catch(error => console.warn('Mya neural voice startup failed:',error.message));
+  }
+  if (currentSettings().voiceMode==='qwen' && qwenVoice.installed()) {
+    qwenVoice.load().catch(error=>
+      console.warn('Mya Qwen voice startup failed:',error.message));
   }
   clickShortcutReady = globalShortcut.register('CommandOrControl+Shift+M', () => {
     if (!window) return;
@@ -1103,6 +1142,7 @@ app.on('before-quit', () => {
   brainInstaller?.stop();
   localEngine?.stop();
   neuralVoice?.stop();
+  qwenVoice?.stop();
   localListening?.close();
   embeddingProvider?.close();
   memoryRepository?.close();

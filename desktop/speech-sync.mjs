@@ -50,6 +50,13 @@ export class SpeechSync {
     if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
     if (wasActive) this.onEnd();
   }
+  pauseForInput() {
+    if(this.active && this.utterance && typeof speechSynthesis!=='undefined') speechSynthesis.pause();
+  }
+  resumeAfterInput() {
+    if(this.active && this.utterance && typeof speechSynthesis!=='undefined' && speechSynthesis.paused)
+      speechSynthesis.resume();
+  }
   speak(text, { enabled = true, rate = 1, pitch = 1.12 } = {}) {
     this.cancel();
     const source = String(text ?? '').trim().slice(0, 1600);
@@ -60,6 +67,10 @@ export class SpeechSync {
     }
     const sequence = ++this.sequence;
     const utterance = new SpeechSynthesisUtterance(source);
+    const localVoices = speechSynthesis.getVoices().filter(voice => voice.localService === true);
+    const voice = localVoices.find(voice => /^en[-_]/i.test(voice.lang)) || localVoices[0];
+    if (!voice) { this.onError('No local system voice is available. Enable the installed Kokoro voice.'); return false; }
+    utterance.voice = voice;
     this.utterance = utterance;
     utterance.rate = Math.min(1.5, Math.max(0.75, Number(rate) || 1));
     utterance.pitch = Math.min(1.6, Math.max(0.8, Number(pitch) || 1.12));

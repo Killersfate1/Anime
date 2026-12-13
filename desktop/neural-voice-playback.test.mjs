@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {speechChunks} from './neural-voice-playback.mjs';
+import {speechChunks,MyaVoicePlayer} from './neural-voice-playback.mjs';
 test('speech chunks remove markdown code and links before local synthesis',()=>{
   const out=speechChunks('Hello Mya! Visit https://example.com and ```const secret=1``` just smile.');
   assert.equal(out.length,1);
@@ -18,4 +18,91 @@ test('empty and excessive conversations do not generate unbounded voice calls',(
   assert.deepEqual(speechChunks(''),[]);
   const chunks=speechChunks('A '.repeat(5000),400,9);
   assert.ok(chunks.length<=9);
+});
+test('a new voice stream drains while cancelled synthesis is still completing',async()=>{
+  let finishOld; const heard=[],calls=[];
+  const player=new MyaVoicePlayer({stopNeuralVoice(){},synthesizeNeuralVoice:text=>{
+    calls.push(text);return text==='old'?new Promise(r=>finishOld=r):Promise.resolve({bytes:new Uint8Array(48)});
+  }});
+  player._playBytes=async(_,generation)=>{heard.push(generation);};
+  player.beginStream();player.append('old');
+  const generation=player.beginStream();player.append('new');await player.endStream();
+  finishOld({bytes:new Uint8Array(48)});await new Promise(r=>setImmediate(r));
+  assert.deepEqual(calls,['old','new']);assert.deepEqual(heard,[generation]);
+});
+
+test('Qwen plays the first streamed WAV before synthesis finishes',async()=>{
+  let emitChunk,finish;
+  const heard=[];
+  const player=new MyaVoicePlayer({stopNeuralVoice(){},synthesizeNeuralVoiceStream:(_text,onChunk)=>
+    new Promise(resolve=>{emitChunk=onChunk;finish=resolve;})});
+  player.useStreamingSynthesis=true;
+  player._playBytes=async bytes=>{heard.push(bytes.length);};
+  player.beginStream();player.append('Hello Mya.');
+  await new Promise(resolve=>setImmediate(resolve));
+  emitChunk(new Uint8Array(48));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(heard,[48]);
+  emitChunk(new Uint8Array(52));finish();
+  await player.endStream();
+  assert.deepEqual(heard,[48,52]);
+});
+
+test('Qwen prepares the next phrase while the current audio is playing',async()=>{
+  const requests=[],heard=[];
+  let finishFirstPlayback;
+  const player=new MyaVoicePlayer({stopNeuralVoice(){},synthesizeNeuralVoiceStream:(text,onChunk)=>{
+    requests.push(text);
+    onChunk(new Uint8Array(48));
+    return Promise.resolve();
+  }});
+  player.useStreamingSynthesis=true;
+  player._playBytes=async()=>{
+    heard.push(player.spokenText);
+    if(heard.length===1)await new Promise(resolve=>{finishFirstPlayback=resolve;});
+  };
+  player.beginStream();
+  player.append('First phrase.');
+  player.append('Second phrase.');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,['First phrase.','Second phrase.']);
+  assert.deepEqual(heard,['First phrase.']);
+  finishFirstPlayback();
+  await player.endStream();
+  assert.deepEqual(heard,['First phrase.','Second phrase.']);
+});
+
+test('interrupting Qwen discards a prepared phrase from the old reply',async()=>{
+  const heard=[];
+  let releaseFirst, rejectPrepared;
+  const player=new MyaVoicePlayer({
+    stopNeuralVoice(){rejectPrepared?.(Error('canceled'));},
+    synthesizeNeuralVoiceStream:(text,onChunk)=>{
+      if(text==='Prepared phrase.')return new Promise((_,reject)=>{rejectPrepared=reject;});
+      onChunk(new Uint8Array(48));
+      return Promise.resolve();
+    }
+  });
+  player.useStreamingSynthesis=true;
+  player._playBytes=async()=>{
+    heard.push(player.spokenText);
+    if(player.spokenText==='First phrase.')await new Promise(resolve=>{releaseFirst=resolve;});
+  };
+  player.beginStream();player.append('First phrase.');player.append('Prepared phrase.');
+  await new Promise(resolve=>setImmediate(resolve));
+  player.beginStream();player.append('New reply.');
+  releaseFirst();
+  await player.endStream();
+  assert.deepEqual(heard,['First phrase.','New reply.']);
+});
+
+test('microphone detection pauses and resumes speech without canceling synthesis',async()=>{
+  let stopped=0,paused=0,played=0;
+  const player=new MyaVoicePlayer({stopNeuralVoice:()=>stopped++});
+  player.audio={paused:false,pause(){this.paused=true;paused++;},play(){this.paused=false;played++;return Promise.resolve();}};
+  player.playDone=()=>{};
+  player.pauseForInput();
+  assert.equal(player.inputPaused,true);assert.equal(paused,1);assert.equal(stopped,0);
+  player.resumeAfterInput();
+  assert.equal(player.inputPaused,false);assert.equal(played,1);assert.equal(stopped,0);
 });

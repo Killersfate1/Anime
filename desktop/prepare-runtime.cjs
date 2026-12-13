@@ -5,6 +5,15 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {isGGUF}=require('./local-engine.cjs');
 const root=path.join(__dirname,'runtime');
+function prepareAnimationAssets(rootDir=root){
+  const {animationList,animationPath}=require('./animation-assets.cjs');
+  const names=animationList();
+  if(names.length!==Object.keys(require('./animation-manifest.json')).length)
+    throw Error('Missing local animation assets. Restore the existing Kawaii and Synty packs before packaging.');
+  const destination=path.join(rootDir,'animations');fs.mkdirSync(destination,{recursive:true});
+  for(const name of names){const source=animationPath(name),target=path.join(destination,name+'.fbx');if(path.resolve(source)!==path.resolve(target))fs.copyFileSync(source,target);}
+  return names;
+}
 function verifyBundledBrain(rootDir=root){
   const engine=path.join(rootDir,'llama-server.exe');
   if(!fs.existsSync(engine))
@@ -22,6 +31,7 @@ if(require.main===module){
     if(process.platform!=='win32')
       throw Error('Build the self-contained Windows installer on Windows.');
     const result=verifyBundledBrain();
+    prepareAnimationAssets();
     console.log('Mya AI installer ready: '+path.basename(result.model)+
       ' ('+Math.round(result.sizeBytes/1024/1024)+' MB).');
     console.log('Review the GGUF model and runtime redistribution licenses before sharing any installer.');
@@ -30,4 +40,4 @@ if(require.main===module){
     process.exitCode=1;
   }
 }
-module.exports={verifyBundledBrain};
+module.exports={verifyBundledBrain,prepareAnimationAssets};

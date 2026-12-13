@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {MyaContinuousConversation,createCaptureAudioContext} from './continuous-conversation.mjs';
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+test('microphone analysis requests a silent audio sink instead of the speakers',async()=>{
+  let requested;
+  class FakeAudioContext { constructor(options){requested=options;this.sinkId=options.sinkId;} }
+  const context=await createCaptureAudioContext(FakeAudioContext);
+  assert.equal(requested.sampleRate,16000);
+  assert.deepEqual(context.sinkId,{type:'none'});
+});
+test('microphone capture uses setSinkId when the constructor ignores the silent sink',async()=>{
+  class FakeAudioContext {
+    constructor(){this.sinkId='';}
+    async setSinkId(value){this.sinkId=value;}
+  }
+  const context=await createCaptureAudioContext(FakeAudioContext);
+  assert.deepEqual(context.sinkId,{type:'none'});
+});
+function feed(mic,level,ms) { for(let i=0;i<ms/20;i++) mic.acceptAudio(new Float32Array(320).fill(level)); }
+function setup(transcribe,onText=()=>{}) {
+  const errors=[], starts=[];
+  const mic=new MyaContinuousConversation({transcribeMicrophone:transcribe,disarmMicrophone(){},cancelTranscription(){}},
+    {onText,onError:e=>errors.push(e.message),onSpeechStart:()=>starts.push(true)});
+  mic.state='listening'; return {mic,errors,starts};
+}
+test('continuous audio retains onset, interrupts, and transcribes another turn during a pending reply',async()=>{
+  const wavs=[],texts=[];
+  const {mic,starts}=setup(async wav=>{wavs.push(wav);return {text:'turn '+wavs.length};},text=>{texts.push(text);return new Promise(()=>{});});
+  feed(mic,0,300); feed(mic,0.1,400); feed(mic,0,800); await tick();
+  feed(mic,0.2,400); feed(mic,0,800); await tick();
+  assert.equal(starts.length,2); assert.deepEqual(texts,['turn 1','turn 2']);
+  const view=new DataView(wavs[0].buffer); let voiced=0;
+  for(let i=44;i<view.byteLength;i+=2) if(Math.abs(view.getInt16(i,true))>100) voiced++;
+  assert.equal(voiced,6400,'all 400ms of speech survives the VAD startup delay');
+  assert.equal(mic.state,'listening'); await mic.stop();
+});
+test('overlapping recognition serializes both turns without losing the new recording',async()=>{
+  let finish; const requests=[],texts=[];
+  const {mic}=setup(wav=>{requests.push(wav);return requests.length===1?new Promise(r=>finish=r):Promise.resolve({text:'second'});},text=>texts.push(text));
+  feed(mic,0.1,400);feed(mic,0,800);
+  feed(mic,0.1,400);feed(mic,0,800);
+  assert.equal(requests.length,1); finish({text:'first'}); await tick();
+  assert.equal(requests.length,2);assert.deepEqual(texts,['first second']);await mic.stop();
+});
+test('stop suppresses stale transcripts and releases all capture resources',async()=>{
+  let finish;const texts=[],events=[];
+  const {mic}=setup(()=>new Promise(r=>finish=r),text=>texts.push(text));
+  mic.stream={getTracks:()=>[{stop:()=>events.push('track')}]};
+  mic.context={close:async()=>events.push('context')};
+  mic.node={port:{},disconnect:()=>events.push('node')};
+  feed(mic,0.1,400);feed(mic,0,800); await mic.stop();finish({text:'stale'});await tick();
+  assert.deepEqual(texts,[]);assert.deepEqual(events,['node','track','context']);assert.equal(mic.state,'idle');
+});
+test('noise is discarded and long speech is bounded to the recognizer limit',async()=>{
+  const wavs=[];const {mic}=setup(async wav=>{wavs.push(wav);return {text:''};});
+  feed(mic,0.1,140); feed(mic,0,800); await tick();assert.equal(wavs.length,0);
+  feed(mic,0.1,30000);feed(mic,0,800);await tick();
+  assert.ok(wavs.length>=2);assert.ok(wavs.every(w=>w.length<=44+16000*16*2));await mic.stop();
+});
+
+test('unrecognized sound resumes paused speech without stopping the reply',async()=>{
+  const events=[];
+  const mic=new MyaContinuousConversation({transcribeMicrophone:async()=>({text:''}),disarmMicrophone(){},cancelTranscription(){}},
+    {onSpeechStart:()=>events.push('pause'),onSpeechRejected:()=>events.push('resume'),onText:()=>events.push('interrupt')});
+  mic.state='listening';
+  feed(mic,0.1,140);feed(mic,0,800);await tick();
+  feed(mic,0.1,400);feed(mic,0,800);await tick();
+  assert.deepEqual(events,['pause','resume','pause','resume']);
+  await mic.stop();
+});
+test('stopping while microphone permission is pending cannot activate capture later',async()=>{
+  let resolveArm;const events=[];
+  const mic=new MyaContinuousConversation({armMicrophone:()=>new Promise(r=>resolveArm=r),disarmMicrophone:()=>events.push('disarm'),cancelTranscription(){}},
+    {onStatus:s=>events.push(s),onError:e=>events.push(e.message)});
+  const starting=mic.start();await mic.stop();resolveArm(true);await starting;
+  assert.equal(mic.state,'idle');assert.equal(mic.stream,null);assert.ok(!events.includes('listening'));
+});

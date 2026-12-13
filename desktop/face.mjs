@@ -43,6 +43,7 @@ export class MyaFace {
     this.avatar = avatar;
     this.vrm = vrm;
     this.expressionManager = vrm?.expressionManager || null;
+    this.expressionNames=new Map((this.expressionManager?.expressions||[]).map(expression=>[expression.expressionName.toLowerCase(),expression.expressionName]));
     this.rig = findFaceChannels(avatar);
     // VRM humanoid mappings work even when imported bone names are arbitrary.
     const vrmHead = vrm?.humanoid?.getRawBoneNode?.('head');
@@ -71,7 +72,7 @@ export class MyaFace {
       vrmVersion: this.vrm?.meta?.metaVersion ?? null,
       vrmExpressions: this.expressionManager
         ? ['aa', 'ee', 'oh', 'happy', 'sad', 'blink', 'surprised']
-            .filter(name => !!this.expressionManager.getExpression?.(name)) : [],
+            .filter(name => !!this.expressionManager.getExpression?.(this.expressionNames.get(name)||name)) : [],
       accurateLipSync: false // system TTS has no waveform/phoneme timings
     };
   }
@@ -122,7 +123,7 @@ export class MyaFace {
     if (!this.talking) return;
     this.viseme = /^(rest|open|wide|round|closed)$/.test(viseme) ? viseme : 'open';
     this.target = this.viseme === 'rest' || this.viseme === 'closed'
-      ? 0.02 : clamp(strength, 0.05, 1);
+      ? 0.02 : clamp(strength, 0, 1);
   }
   update(deltaSeconds) {
     const dt = clamp(Number(deltaSeconds) || 0.016, 0.001, 0.1);
@@ -132,7 +133,7 @@ export class MyaFace {
     const fallbackPulse = this.viseme === 'rest' && this.talking
       ? 0.14 + 0.18 * Math.abs(Math.sin(Date.now() * 0.011)) : 0;
     const wanted = !this.talking ? 0 :
-      this.viseme === 'closed' ? 0.01 : Math.max(0.07, this.target, fallbackPulse);
+      this.viseme === 'closed' ? 0.01 : Math.max(this.target, fallbackPulse);
     this.mouth = THREE.MathUtils.damp(this.mouth, wanted, this.talking ? 15 : 12, dt);
     this.target = Math.max(0, this.target - 2.8 * dt);
     const mouth = this.mouth;
@@ -158,7 +159,7 @@ export class MyaFace {
       // VRM manages its own expression morph targets. Do not overwrite them
       // directly or its update() method would fight the face controller.
       const expressionTargets = {
-        aa: this.viseme === 'open' || this.viseme === 'closed' ? mouth : 0,
+        aa: this.viseme === 'open' || this.viseme === 'closed' || this.viseme === 'rest' ? mouth : 0,
         ee: this.viseme === 'wide' ? mouth : 0,
         oh: this.viseme === 'round' ? mouth : 0,
         happy: this.emotion === 'happy' || this.emotion === 'playful' ? 0.5 : 0,
@@ -166,8 +167,9 @@ export class MyaFace {
         surprised: this.emotion === 'surprised' ? 0.5 : 0
       };
       for (const [name, value] of Object.entries(expressionTargets)) {
-        if (this.expressionManager.getExpression?.(name))
-          this.expressionManager.setValue(name, value);
+        const actual=this.expressionNames.get(name.toLowerCase()) || name;
+        if (this.expressionManager.getExpression?.(actual))
+          this.expressionManager.setValue(actual, value);
       }
     } else for (const entry of this.rig.morphs) {
       const target = Math.max(entry.baseline, morphValue[entry.channel] || 0);
@@ -187,8 +189,9 @@ export class MyaFace {
   dispose() {
     if (this.expressionManager) {
       for (const name of ['aa', 'ee', 'oh', 'happy', 'sad', 'surprised', 'blink']) {
-        if (this.expressionManager.getExpression?.(name))
-          this.expressionManager.setValue(name, 0);
+        const actual=this.expressionNames.get(name.toLowerCase()) || name;
+        if (this.expressionManager.getExpression?.(actual))
+          this.expressionManager.setValue(actual, 0);
       }
     } else for (const entry of this.rig.morphs)
       entry.mesh.morphTargetInfluences[entry.index] = entry.baseline;
