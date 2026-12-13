@@ -4,6 +4,7 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { MyaKawaiiAnimation } from './kawaii.mjs';
 import { MyaProceduralMotion } from './procedural-motion.mjs';
 import { MyaPushToTalk } from './voice.mjs';
+import { MyaLiveListening } from './live-listening.mjs';
 import { SpeechSync, speechEmotion } from './speech-sync.mjs';
 import { MyaVoicePlayer } from './neural-voice-playback.mjs';
 import { autoUprightAvatar, rotateAvatarManual } from './avatar-orientation.mjs';
@@ -63,6 +64,22 @@ const mic = new MyaPushToTalk(
     queueMicrotask(() => { ui('mic-status').textContent = detail; });
   }
 );
+let voicePreparing=0;
+const liveMic=new MyaLiveListening(api,{
+  canCapture:()=>!activeChatRequest&&!speaking&&!voicePreparing&&!speechSession.utterance&&!currentSettings.quietMode,
+  onLevel:rms=>{ui('live-mic-level').value=Math.min(100,Math.round(rms*500));},
+  onStatus:state=>{
+    const labels={off:'Live mic OFF',starting:'Opening microphone / local model…',listening:'MIC ON · Listening for speech…',speech:'MIC ON · Hearing you…',processing:'MIC PAUSED · Recognizing / replying…',paused:'MIC PAUSED · Mya is speaking or thinking',stopping:'Closing microphone…'};
+    ui('live-mic-status').textContent=labels[state]||state;
+    ui('live-mic-status').classList.toggle('mic-active',state==='listening'||state==='speech');
+    ui('live-mic-toggle').textContent=state==='off'?'Live voice':'Stop live voice';
+    ui('live-mic-toggle').setAttribute('aria-pressed',String(state!=='off'&&state!=='stopping'));
+    ui('live-mic-toggle').disabled=state==='stopping';
+    ui('mic-toggle').disabled=state!=='off';
+  },
+  onText:async text=>{ui('live-mic-status').textContent='Heard: '+text.slice(0,110);await sendMessage(text);},
+  onError:error=>{const detail='Live mic: '+(error?.message||String(error));ui('live-mic-status').textContent=detail;toast(detail);}
+});
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(34, 1, 0.01, 1000);
 const renderer = new THREE.WebGLRenderer({
@@ -343,6 +360,7 @@ function toast(message) {
   toast.timer = setTimeout(() => ui('toast').classList.add('hidden'), 4500);
 }
 function showTab(tab) {
+  if(tab!=='chat')void liveMic.stop();
   selectedTab = tab;
   for (const button of document.querySelectorAll('[data-tab]'))
     button.classList.toggle('active', button.dataset.tab === tab);
@@ -565,6 +583,10 @@ resize();
 requestAnimationFrame(frame);
 
 async function say(text) {
+  voicePreparing++;
+  try { await sayInternal(text); } finally { voicePreparing--; }
+}
+async function sayInternal(text) {
   if (desktopModeActive && typeof text === 'string' && text.trim()) {
     const bubble = ui('desktop-speech');
     bubble.textContent = text.length > 240 ? text.slice(0, 237) + '…' : text;
@@ -584,7 +606,7 @@ async function say(text) {
       }
       if (status.ready) {
         neuralVoicePlayer.spokenText = text;
-        void neuralVoicePlayer.speak(text);
+        await neuralVoicePlayer.speak(text);
         return;
       }
       if (status.error || status.lastError)
@@ -644,13 +666,13 @@ api.onChatDelta(payload => {
   item.textContent = (item.textContent === '…' ? '' : item.textContent) + payload.delta;
   ui('conversation').scrollTop = ui('conversation').scrollHeight;
 });
-async function sendMessage() {
+async function sendMessage(voiceText) {
   if (activeChatRequest) return;
   const input = ui('chat-input');
-  const text = input.value.trim();
+  const text = (typeof voiceText==='string'?voiceText:input.value).trim();
   if (!text) return;
   const requestId = 'mya-' + ++chatSerial;
-  input.value = '';
+  if(typeof voiceText!=='string')input.value = '';
   message(text, 'user');
   showResearch(null);
   const bubble = message('…');
@@ -818,7 +840,7 @@ async function saveSettings() {
       mouthWidth: Number(ui('mouth-width').value),
       mouthHeight: Number(ui('mouth-height').value)
     });
-    if (currentSettings.quietMode) setWatching(false);
+    if (currentSettings.quietMode) { setWatching(false); await liveMic.stop(); }
     ui('web-api-key').value = '';
     await loadSettings();
     toast('Settings saved.');
@@ -963,8 +985,14 @@ ui('clear-chat').addEventListener('click', async () => {
   ui('conversation').replaceChildren();
   message('New session. I won’t keep that conversation as context. ♡');
 });
+ui('live-mic-toggle').addEventListener('click',async()=>{
+  if(liveMic.state!=='off'){await liveMic.stop();return;}
+  if(mic.state!=='idle'){toast('Stop the manual microphone first.');return;}
+  await liveMic.start();
+});
 ui('mic-toggle').addEventListener('click', async () => {
   try {
+    if(liveMic.state!=='off')return;
     if (mic.state === 'recording') { await mic.stop(); return; }
     if (mic.state !== 'idle') { await mic.cancel(); return; }
     let status = await api.listeningStatus();
@@ -1220,12 +1248,14 @@ ui('preview-wave').addEventListener('click', () => {
 ui('minimize').addEventListener('click', async () => {
   neuralVoicePlayer.cancel();
   speechSession.cancel();
+  await liveMic.stop();
   await mic.cancel();
   api.minimize();
 });
 ui('quit').addEventListener('click', async () => {
   neuralVoicePlayer.cancel();
   speechSession.cancel();
+  await liveMic.stop();
   await mic.cancel();
   api.quit();
 });
@@ -1301,6 +1331,7 @@ api.onDesktopState(state => {
   const priorSeat=desktopSeat;
   const wasDesktop=desktopModeActive;
   desktopModeActive = state.desktopMode === true;
+  if(desktopModeActive)void liveMic.stop();
   if (wasDesktop && !desktopModeActive) { walkGeneration++; walkPreparing=false; }
   desktopSeat=desktopModeActive ? state.seat || null : null;
   if (!desktopSeat && priorSeat) restoreSeatRig();
@@ -1395,7 +1426,8 @@ ui('avatar-stage').addEventListener('pointermove', event => {
   rotateAvatarManual(character,avatarBaseQuaternion,manualAvatarFlip,characterYaw);
 });
 window.addEventListener('pointerup', () => { pointerX = null; });
-window.addEventListener('beforeunload', () => { neuralVoicePlayer.dispose(); speechSession.cancel(); mic.cancel(); });
+document.addEventListener('visibilitychange',()=>{if(document.hidden)void liveMic.stop();});
+window.addEventListener('beforeunload', () => { liveMic.stop(); neuralVoicePlayer.dispose(); speechSession.cancel(); mic.cancel(); });
 (async () => {
   try {
     await loadSettings();

@@ -52,6 +52,12 @@
         <button id="send" class="primary" title="Send message">➤</button>
       </div>
       <p class="hint" id="mic-status" aria-live="polite">Microphone OFF · Install local listening in Settings, then click 🎙 to talk</p>
+      <div class="controls">
+        <button id="live-mic-toggle" type="button" aria-pressed="false" title="Enable hands-free local voice until stopped">Live voice</button>
+        <meter id="live-mic-level" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
+        <span class="hint" id="live-mic-status" aria-live="polite">Live mic OFF</span>
+      </div>
+      <p class="hint">Live voice detects pauses and sends each utterance locally. Stops when you leave Chat, minimize or switch to desktop-only mode.</p>
       <div id="research-output" class="research-output hidden" aria-live="polite"></div>
       <p class="hint">AI conversation stays local. Internet research is optional and sends only approved search queries online.</p>
     </section>
@@ -116,7 +122,7 @@
       </div>
       <div class="ai-controls" id="mya-listening">
         <strong>Let Mya hear you</strong>
-        <p class="hint">Mya can recognize your voice locally with Whisper Tiny English. Install once with permission; then press the microphone to talk. No recording is sent to a speech service.</p>
+        <p class="hint">Mya can recognize your voice locally with Whisper Tiny English. Install once with permission; then use the microphone for manual recording or Live voice for hands-free conversation. No recording is sent to a speech service.</p>
         <div class="controls"><button id="install-listening">Install local listening</button><span id="listening-status" class="hint">Not installed</span></div>
       </div>
       <div class="ai-controls" id="mya-neural-voice">
