@@ -63,9 +63,13 @@
     <section id="tab-screen" class="tab-content hidden">
       <div class="control-group">
         <div class="control-title">Screen awareness <span id="watch-indicator" class="off">OFF</span></div>
-        <p class="hint">Only the source you choose. Mya can inspect only the window you explicitly choose when local vision is available. No screenshots are saved.</p>
+        <p class="hint">Local vision runs separately from Mya's conversation and Qwen voice. Only selected screens are sampled while watching. No saved screenshots or cloud analysis.</p>
+        <div class="controls"><button id="install-vision">Install local vision (~546 MB)</button><button id="cancel-vision" disabled>Cancel install</button></div>
+        <p id="vision-status" class="hint" aria-live="polite">Checking vision model…</p>
+        <label>Observation speed <select id="vision-mode"><option value="responsive">Responsive · at least 3 seconds</option><option value="balanced" selected>Balanced · at least 8 seconds</option><option value="economy">Economy · at least 30 seconds</option></select></label>
+        <label class="check"><input id="vision-commentary" type="checkbox" checked> Allow spontaneous commentary when idle</label>
         <select id="source-picker"><option value="">Choose a window or display</option></select>
-        <div class="controls"><button id="refresh-sources">Find windows</button><button id="start-watch" class="primary">Start watching</button><button id="stop-watch" disabled>Stop</button></div>
+        <div class="controls"><button id="refresh-sources">Find windows</button><button id="start-watch" class="primary">Start watching</button><button id="stop-watch" disabled>Stop</button><button id="look-now" disabled>Look now</button></div>
         <div class="observation" id="observation">Screen observation is disabled.</div>
       </div>
     </section>

@@ -784,10 +784,11 @@ function setWatching(value) {
   observing = value;
   ui('watch-indicator').textContent = value ? 'WATCHING' : 'OFF';
   ui('watch-indicator').classList.toggle('on', value);
-  ui('start-watch').disabled = value;
-  ui('stop-watch').disabled = !value;
-  if (!value && observationTimer) clearInterval(observationTimer);
-  observationTimer = null;
+  ui('start-watch').disabled=value;ui('stop-watch').disabled=!value;ui('look-now').disabled=!value;
+  ui('source-picker').disabled=value;ui('vision-mode').disabled=value;ui('refresh-sources').disabled=value;
+  if(!value&&observationTimer)clearInterval(observationTimer);
+  if(!value)observationTimer=null;
+  void refreshVisionStatus();
 }
 async function refreshSources() {
   try {
@@ -806,11 +807,13 @@ async function refreshSources() {
     }
   } catch (error) { toast('Could not list windows: ' + error.message); }
 }
-async function observationSample() {
+async function observationSample(manual=false) {
   if (!observing || observationBusy) return;
+  if(!manual&&(activeChatRequest||neuralVoicePlayer.busy||speaking||mic.state==='hearing'||mic.state==='transcribing'))return;
   observationBusy = true;
   try {
-    const result = await api.observe();
+    const result=await api.observe({manual});
+    if(!observing)return;
     if (result.observationEnabled === false) {
       setWatching(false);
       ui('observation').textContent = result.error || 'Screen observation stopped.';
@@ -823,14 +826,14 @@ async function observationSample() {
     if (result.busy || result.tooSoon) return;
     const summary = result.summary || 'No clear visual events detected.';
     ui('observation').textContent = (result.activity ? result.activity + ': ' : '') + summary;
-    if (result.shouldSpeak && result.proposedComment && !currentSettings.quietMode) {
+    if(result.shouldSpeak&&result.proposedComment&&!currentSettings.quietMode&&ui('vision-commentary').checked&&!activeChatRequest&&!speaking&&!neuralVoicePlayer.busy&&mic.state!=='hearing'&&mic.state!=='transcribing'){
       message(result.proposedComment);
       const gesture = {
         victory: 'Cheer', defeat: 'Concerned', repeated_error: 'Concerned',
         funny_moment: 'Laugh', interesting_discovery: 'Think', unexpected_event: 'Surprised'
       }[result.event];
       if (gesture) playMyaGesture(gesture);
-      if (currentSettings.voiceEnabled) setTimeout(() => say(result.proposedComment), 750);
+      if(currentSettings.voiceEnabled)void say(result.proposedComment);
     }
   } catch (error) {
     ui('observation').textContent = 'Vision is unavailable: ' + error.message;
@@ -840,12 +843,13 @@ async function startWatching() {
   const selected = ui('source-picker').value;
   if (!selected) { toast('Choose a window or screen first.'); return; }
   try {
-    const ok = await api.startObservation(selected);
-    if (!ok) { toast('Screen permission not granted.'); return; }
+    const result=await api.startObservation(selected,ui('vision-mode').value);
+    if(!result?.ok){toast(result?.error||'Screen unavailable');return;}
     setWatching(true);
-    ui('observation').textContent = 'Observation enabled · local analysis only.';
-    await observationSample();
-    observationTimer = setInterval(observationSample, 16000);
+    ui('observation').textContent='Starting local vision · first analysis may take longer.';
+    observationTimer=setInterval(()=>observationSample(),1000);
+    await observationSample(true);
+    await refreshVisionStatus();
   } catch (error) { toast('Screen observation failed: ' + error.message); }
 }
 async function stopWatching() {
@@ -1118,6 +1122,22 @@ ui('avatar-flip').addEventListener('click', () => {
   ui('avatar-status').textContent = (manualAvatarFlip ? 'Manual 180° rotation active' : avatarOrientationStatus) +
     ' · Original avatar and animations preserved';
 });
+async function refreshVisionStatus(){
+  try{
+    const state=await api.visionStatus();
+    ui('vision-status').textContent=state.busy?state.progress:state.error?'Vision: '+state.error:state.ready?'Local vision ready':state.installed?'Installed · starts when watching':'Local vision not installed';
+    ui('install-vision').disabled=!!state.busy||observing;
+    ui('cancel-vision').disabled=!state.busy;
+  }catch(error){ui('vision-status').textContent=error.message;}
+}
+ui('install-vision').addEventListener('click',async()=>{
+  if(observing||!confirm('Download about 546 MB of local Apache-2.0 vision model files? No screen data is sent to the download host.'))return;
+  ui('install-vision').disabled=true;const poll=setInterval(refreshVisionStatus,1000);
+  try{const result=await api.installVision();if(!result.ok)toast(result.error||'Vision installation failed');}
+  catch(error){toast(error.message);}finally{clearInterval(poll);await refreshVisionStatus();}
+});
+ui('cancel-vision').addEventListener('click',()=>api.cancelVision());
+ui('look-now').addEventListener('click',()=>observationSample(true));
 ui('refresh-sources').addEventListener('click', refreshSources);
 ui('start-watch').addEventListener('click', startWatching);
 ui('stop-watch').addEventListener('click', stopWatching);
@@ -1580,6 +1600,7 @@ window.addEventListener('beforeunload', () => { neuralVoicePlayer.dispose(); spe
     await loadSettings();
     await refreshNeuralVoice();
     await refreshListeningStatus();
+    await refreshVisionStatus();
     await refreshEngineStatus();
     showBrainProgress(await api.brainInstallStatus());
     setInterval(refreshEngineStatus, 2200);
