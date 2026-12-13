@@ -6,30 +6,40 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = local => fs.readFileSync(path.join(__dirname, local), 'utf8');
 
-test('Mya UI has no external AI connection/setup panel', () => {
+test('Mya UI exposes local AI, neural voice and microphone privacy', () => {
   const html = read('index.html');
   assert.match(html, /Mya's mind/);
   assert.match(html, /engine-status/);
+  assert.match(html, /id="voice-mode"/);
+  assert.match(html, /id="mic-toggle"/);
+  assert.match(html, /Conversation and neural voice run on this PC/);
+  assert.doesNotMatch(html, /Convai|convai/i);
   for (const oldId of [
     'choose-engine','choose-gguf','get-engine-link','get-model-link',
     'engine-start','engine-stop','engine-gpu-layers','engine-context',
     'choose-projector','clear-projector'
   ]) assert.doesNotMatch(html, new RegExp('id="' + oldId + '"'));
-  assert.doesNotMatch(html, /Connect to Convai|Start Mya AI|Select an AI provider/);
+  assert.doesNotMatch(html, /Start Mya AI|Select an AI provider/);
 });
 
-test('renderer exposes only readiness, not service connection controls', () => {
+test('renderer uses local replies and has no online character credentials', () => {
   const js = read('renderer.mjs');
   assert.match(js, /refreshEngineStatus/);
+  assert.match(js, /Thinking locally/);
+  assert.doesNotMatch(js, /Convai|convai/i);
   for (const obsolete of [
     'chooseEngineFile(', 'openEngineResource(', 'configureEngine(',
     'clearProjector(', 'startEngine(', 'stopEngine('
   ]) assert.equal(js.includes(obsolete), false, obsolete);
 });
 
-test('Electron IPC no longer offers cloud-service or manual AI setup controls', () => {
+test('Electron IPC uses local inference and removes retired online credentials', () => {
   const main = read('main.cjs');
   const preload = read('preload.cjs');
+  assert.match(main, /localModel\(null, messages/);
+  assert.match(main, /fs\.unlinkSync\(userFile\('convai-credentials\.json'\)\)/);
+  assert.doesNotMatch(main, /ConvaiOnline|convaiOnline|getConvaiKey/);
+  assert.doesNotMatch(preload, /Convai|convai/i);
   for (const channel of [
     'mya:engine-choose','mya:engine-resource','mya:engine-options',
     'mya:engine-start','mya:engine-stop','mya:engine-clear-projector'

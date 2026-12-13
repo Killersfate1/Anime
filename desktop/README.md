@@ -1,5 +1,13 @@
 # Mya Desktop (Electron) — local-first runtime
 
+## Qwen VoiceDesign (local voice option)
+
+Settings → Mya's beautiful voice now offers **Mya VoiceDesign · local Qwen3-TTS**. The voice description sets Mya's speaking style without a reference recording. The app runs `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` in a private Python worker and sends generated WAV audio directly to the existing playback and interruption controls. It uses only local model files after setup. No voice recording or cloud TTS service is required. Voice cloning is not enabled; it would require an authorized recording and a separate consent flow.
+
+The model and Python packages are intentionally outside the Git repository, under `%APPDATA%\mya-relay-desktop\voice\qwen`. The official model remains in `models\Qwen3-TTS-12Hz-1.7B-VoiceDesign`. Mya prefers `runtime-fast` when present and uses [Faster Qwen3-TTS](https://github.com/andimarafioti/faster-qwen3-tts) with CUDA graphs and real audio streaming; otherwise it uses the original `runtime` and its slower whole-utterance generation. The fast runtime on this PC has `faster-qwen3-tts==0.5.4`, `transformers==5.15.1`, and CUDA PyTorch `2.11.0+cu128`. A fresh checkout must install the packages and official model in those locations before selecting Qwen. The Settings button loads an existing Qwen installation; it does not download the large model. Kokoro and Windows speech remain available in the voice selector.
+
+On the RTX 4060 Ti, a 3.3-second test line took 13–17 seconds with the original runtime. The fast runtime generated it in 3.0–3.8 seconds and delivered its first audio chunk in about 0.64 seconds after warmup. Initial model load and CUDA graph warmup took about 39 seconds. Mya now starts that preparation in the background when Qwen is selected. These measurements are local benchmarks, not a guarantee for other PCs or a substitute for an audible in-app playback check.
+
 ## November 23 — avatar orientation and conversation recovery
 
 **Both problems were addressed in code; Windows visual/audio acceptance is still pending.**
@@ -46,9 +54,14 @@ The chat model's weights are **not fine-tuned or modified** during ordinary use.
 
 ## Mya's bold girlfriend personality
 
+Settings now includes **Sexual mode (18+)**, off by default. Enabling it asks for adult confirmation and allows consensual adult intimate roleplay in the girlfriend mode. It does not alter friend, gaming, or productivity personalities. Turning it off restores the existing mature-banter behavior. The setting stays local; internet research remains a separate opt-in control.
+In this mode Mya stays in her girlfriend character, speaks with affectionate desire and avoids unsolicited AI-identity disclaimers. If directly asked about her real-world nature, she answers honestly and briefly. The local model's actual replies still depend on the installed model and need live conversation testing.
+The longer general-purpose personality prompt caused this PC's installed Qwen chat model to decline an adult invitation even while sexual mode was enabled. Sexual mode now uses a shorter, separate dialogue prompt. A private, non-persistent local-model probe with the same invitation produced an in-character response expressing reciprocal longing. This is one sampled response, not a guarantee for every wording or future model. Unrecognized microphone sounds now pause speech temporarily and resume it if transcription finds no user words; a recognized turn still interrupts the reply.
+The explicit-mode prompt now matches an adult user's directness. A separate non-persistent local-model probe returned a direct explicit reply. The microphone analysis graph now requests a silent output sink, so it need not open the physical speakers beside voice playback. Windows event logs on this PC showed AMD USB xHCI controller errors and surprise removal of multiple USB devices; the app cannot itself repair that controller. Kokoro is installed and was selected as a temporary local-voice stability test, with the Qwen files and voice description retained.
+
 Mya's default girlfriend personality is now **very flirtatious (0.95), affectionate (0.95), and talkative (0.90)**. She uses charming banter, confident teasing, romantic warmth and engaging longer replies. The personality adapts to context; serious technical questions and gameplay strategy should stay focused rather than becoming canned compliments.
 
-Settings includes **Flirtation** and **Mature banter** controls. Mature banter enables suggestive innuendo, playful naughty jokes, and occasional adult language while retaining consent, non-graphic language and emotional independence. These settings apply only to the girlfriend personality, not the friend, gaming or productivity modes. It does not make the AI generate graphic sexual content.
+Settings includes **Flirtation** and **Mature banter** controls. Mature banter enables suggestive innuendo, playful naughty jokes, and occasional adult language while retaining consent, non-graphic language and emotional independence. These settings apply only to the girlfriend personality, not the friend, gaming or productivity modes. Mature banter alone does not enable sexual mode.
 
 Older installations with exactly the former default values are upgraded to the stronger settings; deliberately customized personality values are preserved. The local GGUF model still determines how consistently Mya follows the persona. Changes are source-level until actually tested with your selected model.
 

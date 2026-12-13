@@ -3,9 +3,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { MyaKawaiiAnimation } from './kawaii.mjs';
 import { MyaProceduralMotion } from './procedural-motion.mjs';
-import { MyaPushToTalk } from './voice.mjs';
+import { MyaContinuousConversation } from './continuous-conversation.mjs';
 import { SpeechSync, speechEmotion } from './speech-sync.mjs';
 import { MyaVoicePlayer } from './neural-voice-playback.mjs';
+import { nextSpeechSegment } from './speech-segmentation.mjs';
 import { autoUprightAvatar, rotateAvatarManual } from './avatar-orientation.mjs';
 import { MyaFace } from './face.mjs';
 
@@ -21,26 +22,25 @@ let walkPreparing = false;
 let walkDirection = 1;
 let walkBaseYaw = 0;
 let walkCameraPending = false;
-const mic = new MyaPushToTalk(
-  api,
-  (status) => {
+const mic = new MyaContinuousConversation(api, {
+  onStatus: (status) => {
     const labels = {
-      idle: 'Microphone OFF · Click 🎙 to speak when local listening is ready',
+      idle: 'Microphone OFF · Click Listen to start a local continuous conversation',
       requesting: 'Requesting microphone permission…',
-      recording: 'MICROPHONE ON · Click Stop or wait up to 15 seconds',
-      processing: 'Recording stopped · Preparing WAV locally…',
-      transcribing: 'Microphone OFF · Transcribing on this computer…'
+      listening: 'MICROPHONE ON · Listening locally for your voice · Stop releases it',
+      hearing: 'MICROPHONE ON · Hearing you · Mya paused…',
+      transcribing: 'MICROPHONE ON · Transcribing this turn locally…'
     };
     ui('mic-status').textContent = labels[status] || status;
-    ui('mic-status').classList.toggle('mic-active', status === 'recording');
-    ui('mic-toggle').textContent = status === 'recording' ? '■ Stop' :
-      status === 'idle' ? '🎙' : '✕ Cancel';
-    ui('mic-toggle').setAttribute('aria-pressed', status === 'recording' ? 'true' : 'false');
+    const active = status !== 'idle';
+    ui('mic-status').classList.toggle('mic-active', active);
+    ui('mic-toggle').textContent = status === 'requesting' ? 'Cancel microphone' : active ? '■ Stop listening' : '🎙 Listen';
+    ui('mic-toggle').setAttribute('aria-pressed', active ? 'true' : 'false');
     ui('mic-toggle').disabled = false;
-    if (status === 'recording') {
+    if (status === 'hearing') {
       playMyaGesture('Waiting');
       face?.setEmotion('curious');
-    } else if (status === 'transcribing' || status === 'processing') {
+    } else if (status === 'transcribing') {
       playMyaGesture('Think');
       face?.setEmotion('curious');
     } else if (status === 'idle' && !speaking) {
@@ -48,21 +48,24 @@ const mic = new MyaPushToTalk(
       playMyaGesture('Idle');
     }
   },
-  async (transcript) => {
+  onText: async (transcript, stillCurrent = () => true) => {
     ui('mic-status').textContent = 'Heard: ' + transcript.slice(0, 110) + ' · sending to Mya…';
-    ui('chat-input').value = transcript;
-    await sendMessage();
-    ui('mic-status').textContent = 'Microphone OFF · Transcript sent to Chat';
+    await interruptMya();
+    if (!stillCurrent()) return;
+    await sendMessage(transcript, true);
+    if (mic.state === 'listening') ui('mic-status').textContent = 'MICROPHONE ON · Listening locally for your next turn';
   },
-  error => {
+  onSpeechStart: () => { neuralVoicePlayer.pauseForInput(); speechSession.pauseForInput(); },
+  onSpeechRejected: () => { neuralVoicePlayer.resumeAfterInput(); speechSession.resumeAfterInput(); },
+  onError: error => {
     const detail = 'Microphone/recognition: ' + (error?.message || String(error));
     toast(detail);
-    // The push-to-talk controller reports idle in its cleanup path. Keep
+    // Keep
     // the actual failure visible after that status update, not just in a
     // four-second toast.
     queueMicrotask(() => { ui('mic-status').textContent = detail; });
   }
-);
+});
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(34, 1, 0.01, 1000);
 const renderer = new THREE.WebGLRenderer({
@@ -89,13 +92,18 @@ let vrmBaseYaw = 0;
 let avatarBaseQuaternion = new THREE.Quaternion();
 let manualAvatarFlip = false;
 let avatarOrientationStatus = '';
-let orientationRecheckAt = 0;
+let cameraReframeAt = 0;
 let kawaii = null;
 let procedural = null;
 let preferProcedural = false;
 let movementCheck = null;
 const compatibilityMaterials = new Map();
 let compatibilityMode = false;
+function originalColorTexture(material) {
+  return material?.map || material?.baseColorTexture || material?.shadeMultiplyTexture ||
+    material?.uniforms?.map?.value || material?.uniforms?.mainTexture?.value ||
+    material?.uniforms?.baseColorTexture?.value || material?.uniforms?.shadeMultiplyTexture?.value || null;
+}
 function setTextureCompatibility(enabled) {
   if (!character) return false;
   if (!enabled) {
@@ -117,8 +125,7 @@ function setTextureCompatibility(enabled) {
     const replacements = materials.map(material => {
       // Reuse the original character's decoded color texture, never a
       // generated substitute. MToon uses shadeMultiplyTexture in some versions.
-      const texture = material?.map || material?.baseColorTexture ||
-        material?.shadeMultiplyTexture;
+      const texture = originalColorTexture(material);
       if (!texture?.isTexture) return material;
       const simple = new THREE.MeshBasicMaterial({
         name: 'MyaTextureCompatibility',
@@ -162,7 +169,7 @@ function inspectAvatarMaterials(gltf) {
     for (const mat of list) {
       if (!mat || materials.has(mat)) continue;
       materials.add(mat);
-      if (mat.map || mat.shadeMultiplyTexture || mat.emissiveMap) textured++;
+      if (originalColorTexture(mat) || mat.emissiveMap) textured++;
       if (mat.color?.r > 0.95 && mat.color.g > 0.95 && mat.color.b > 0.95) whiteMaterials++;
     }
   });
@@ -239,8 +246,8 @@ function applyDesktopSeat() {
     }
   }
 }
-function playMyaGesture(name) {
-  if (walking || walkPreparing) return true;
+export function playMyaGesture(name) {
+  if ((walking || walkPreparing) && !kawaii?.layered) return true;
   if (!preferProcedural && kawaii?.ready && kawaii.play(name)) return true;
   return procedural?.play(name) || false;
 }
@@ -258,6 +265,7 @@ let walkGroundY = 0;
 let viewportDistance = 3;
 let characterYaw = 0;
 let speaking = false;
+let nextTalkMoment = 0;
 let selectedTab = 'chat';
 let observing = false;
 let observationTimer = null;
@@ -277,6 +285,7 @@ let emotionGestureTimeout = null;
 const speechSession = new SpeechSync({
   onStart: ({ emotion }) => {
     speaking = true;
+    ui('stop-answer').disabled = false;
     ui('state').textContent = 'Speaking';
     face?.setTalking(true);
     face?.setEmotion(emotion);
@@ -292,12 +301,15 @@ const speechSession = new SpeechSync({
       }, 850);
     } else playMyaGesture('Talk');
     nextIdleMoment = performance.now() + 16000;
+    nextTalkMoment = performance.now() + 6500;
   },
   onBoundary: ({ viseme, strength }) => face?.setViseme(viseme, strength),
   onEnd: () => {
     if (emotionGestureTimeout) clearTimeout(emotionGestureTimeout);
     emotionGestureTimeout = null;
     speaking = false;
+    nextTalkMoment = 0;
+    ui('stop-answer').disabled = !activeChatRequest;
     face?.setTalking(false);
     face?.setEmotion('neutral');
     playMyaGesture('Idle');
@@ -307,7 +319,7 @@ const speechSession = new SpeechSync({
 });
 const neuralVoicePlayer = new MyaVoicePlayer(api, {
   onStart: () => speechSession.onStart({emotion: speechEmotion(neuralVoicePlayer.spokenText), text:neuralVoicePlayer.spokenText}),
-  onEnd: () => speechSession.onEnd(),
+  onEnd: () => { speechSession.onEnd(); void refreshNeuralVoice(); },
   onError: error => {
     ui('neural-voice-status').textContent = 'Neural voice playback failed: ' + error;
     toast('Neural voice: ' + error);
@@ -360,17 +372,36 @@ function message(text, kind = 'mya') {
 function moveToRest() {
   if (!character) return;
   rotateAvatarManual(character,avatarBaseQuaternion,manualAvatarFlip,characterYaw);
-  const box = new THREE.Box3().setFromObject(character);
+  character.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(character, true);
   const size = box.getSize(new THREE.Vector3());
   modelCenter = box.getCenter(new THREE.Vector3());
   if (!walking && !desktopSeat) walkGroundY=box.min.y;
   const fov = THREE.MathUtils.degToRad(camera.fov);
-  viewportDistance = Math.max(0.5, 1.12 * Math.max(size.y, size.x * 1.5) / (2 * Math.tan(fov / 2)));
+  viewportDistance = Math.max(0.5, 1.20 * Math.max(size.y, size.x / camera.aspect) / (2 * Math.tan(fov / 2)) + size.z / 2);
   camera.position.set(modelCenter.x, modelCenter.y + size.y * 0.04, modelCenter.z + viewportDistance);
   camera.lookAt(modelCenter);
   camera.near = Math.max(0.01, viewportDistance / 100);
   camera.far = viewportDistance * 15;
   camera.updateProjectionMatrix();
+}
+// Read-only diagnostics used by the real-renderer regression harness.
+export function avatarSnapshot({preciseBounds = false} = {}) {
+  if (!character) return null;
+  character.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(character,preciseBounds);
+  const bones = {};
+  let morphPeak=0,activeMorphs=0;
+  character.traverse(node=>{for(const value of node.morphTargetInfluences||[]){morphPeak=Math.max(morphPeak,value);if(value>0.01)activeMorphs++;}});
+  for (const name of ['hips','head','leftHand','rightHand','leftFoot','rightFoot']) {
+    const bone = activeVRM?.humanoid.getRawBoneNode(name);
+    if (bone) bones[name]={position:bone.getWorldPosition(new THREE.Vector3()).toArray(),rotation:bone.quaternion.toArray()};
+  }
+  return {bounds:[box.min.toArray(),box.max.toArray()],camera:camera.position.toArray(),center:modelCenter.toArray(),bones,
+    animation:kawaii?.state,animationTime:kawaii?.activeAction?.time,baseAnimation:kawaii?.baseState,baseTime:kawaii?.baseAction?.time,failures:kawaii?.failed,morphPeak,activeMorphs,
+    audioPlaying:!!neuralVoicePlayer.audio && !neuralVoicePlayer.audio.paused,micState:mic.state,
+    liveMicrophoneTracks:mic.stream?.getAudioTracks().filter(track=>track.readyState==='live').length||0,
+    expressions:activeVRM?.expressionManager?.expressions.map(e=>[e.expressionName,e.weight])};
 }
 function applyAvatar(gltf) {
   restoreSeatRig();
@@ -400,6 +431,8 @@ function applyAvatar(gltf) {
   character = activeVRM?.scene || gltf.scene;
   scene.add(character);
   const orientation = autoUprightAvatar(character,activeVRM);
+  // VRMUtils already applies the VRM0 forward-axis convention. A head's
+  // local axis is not a reliable facing direction for arbitrary rigs.
   avatarOrientationStatus=orientation.corrected
     ? 'Auto-corrected imported avatar orientation'
     : orientation.available?'Upright humanoid pose detected':'Orientation not measurable · use Flip 180° if needed';
@@ -427,9 +460,8 @@ function applyAvatar(gltf) {
   baseEyes = eyeBones.map(node => node.quaternion.clone());
   characterYaw = vrmBaseYaw;
   moveToRest();
-  // Some VRM rigs finalize humanoid transforms after their first update.
-  // Recheck only once; preserve manual user orientation corrections.
-  orientationRecheckAt=performance.now()+950;
+  // Spring bones settle after loading; reframe once without rotating the rig.
+  cameraReframeAt=performance.now()+1500;
   ui('avatar-flip').title = avatarOrientationStatus + ' · Flip 180° manually';
   ui('avatar-empty').classList.add('hidden');
   ui('avatar-status').textContent = activeVRM
@@ -445,6 +477,7 @@ function applyAvatar(gltf) {
     if (kawaii === loadingController) ui('avatar-status').textContent = text;
   }).then(ok => {
     if (kawaii !== loadingController) return;
+    if (ok) { kawaii.update(0.016); moveToRest(); }
     reportMotionStatus();
     if (ok && procedural?.status.animated) {
       const joints = Object.values(procedural.bones || {});
@@ -499,21 +532,17 @@ function frame(t) {
   const interval = currentSettings.economyMode ? 1000 / 30 : 1000 / 60;
   if (t - lastFrameAt < interval) return;
   lastFrameAt = t;
-  if(character && orientationRecheckAt && t>=orientationRecheckAt) {
-    orientationRecheckAt=0;
-    if(!manualAvatarFlip) {
-      const secondPass=autoUprightAvatar(character,activeVRM);
-      if(secondPass.corrected) {
-        avatarBaseQuaternion.copy(character.quaternion);
-        characterYaw=0;
-        moveToRest();
-        ui('avatar-status').textContent='Corrected inverted VRM orientation after loading · rig preserved';
-      }
-    }
+  if(character && cameraReframeAt && t>=cameraReframeAt) {
+    cameraReframeAt=0;
+    // Frame once after spring bones settle; never reinterpret an animated
+    // pose as an upside-down import or change the character's orientation.
+    moveToRest();
   }
   const elapsed = clock.getElapsedTime();
   const delta = previousAnimationTime ? Math.min((t - previousAnimationTime) / 1000, 0.05) : 0.016;
   previousAnimationTime = t;
+  // Raw-bone animation is enabled in the loader. Apply the pose before VRM
+  // spring physics so hair follows this frame's head and body movements.
   face?.update(delta);
   const useKawaii = (walking || !preferProcedural) && kawaii?.ready;
   if (useKawaii) {
@@ -537,10 +566,14 @@ function frame(t) {
       }
     }
   } else procedural?.update(delta);
-  if (!walking && !walkPreparing && !speaking && t > nextIdleMoment) {
-    const choices = ['Idle', 'Idle', 'LookAround', 'Waiting', 'Stretch'];
+  if (speaking && t > nextTalkMoment && (walking || !preferProcedural) && kawaii?.ready) {
+    playMyaGesture(kawaii.state === 'TalkAlt' ? 'Talk' : 'TalkAlt');
+    nextTalkMoment = t + 7000 + Math.random() * 3000;
+  }
+  if ((!walking || kawaii?.layered) && !walkPreparing && !speaking && t > nextIdleMoment) {
+    const choices = ['LookAround', 'LookAtHands', 'LeanForward', 'HandOnHip', 'Waiting', 'Stretch'];
     playMyaGesture(choices[Math.floor(Math.random() * choices.length)]);
-    nextIdleMoment = t + 14000 + Math.random() * 14000;
+    nextIdleMoment = t + 9000 + Math.random() * 6000;
   }
   // The fallback maintains coherent idle motion when Kawaii retarget is
   // missing. Do not apply separate GLB bone oscillations on top of it.
@@ -557,6 +590,7 @@ function resize() {
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
   renderer.setSize(width, height, false);
+  if (character && !desktopSeat) moveToRest();
   if (desktopSeat) seatCameraPending=true;
   if (walking) walkCameraPending=true;
 }
@@ -584,6 +618,7 @@ async function say(text) {
       }
       if (status.ready) {
         neuralVoicePlayer.spokenText = text;
+        neuralVoicePlayer.useStreamingSynthesis=currentSettings.voiceMode==='qwen';
         void neuralVoicePlayer.speak(text);
         return;
       }
@@ -642,26 +677,67 @@ api.onChatDelta(payload => {
       typeof payload.delta !== 'string') return;
   const item = activeChatRequest.bubble;
   item.textContent = (item.textContent === '…' ? '' : item.textContent) + payload.delta;
+  if (activeChatRequest.voiceStreaming) {
+    activeChatRequest.voiceBuffer += payload.delta;
+    let segment;
+    while ((segment=nextSpeechSegment(activeChatRequest.voiceBuffer,!activeChatRequest.voiceSent))) {
+      activeChatRequest.voiceSent=true;
+      activeChatRequest.voiceBuffer = activeChatRequest.voiceBuffer.slice(segment.length);
+      neuralVoicePlayer.append(segment);
+    }
+  }
   ui('conversation').scrollTop = ui('conversation').scrollHeight;
 });
-async function sendMessage() {
-  if (activeChatRequest) return;
+async function beginStreamingVoice(request) {
+  if (!currentSettings.voiceEnabled || currentSettings.quietMode || currentSettings.voiceMode === 'system') return false;
+  try {
+    const status = await api.neuralVoiceStatus();
+    if (!status.ready && !status.installed) return false;
+    if (request.cancelled) return false;
+    neuralVoicePlayer.useStreamingSynthesis=currentSettings.voiceMode==='qwen';
+    neuralVoicePlayer.beginStream();
+    // The synthesis IPC loads its model if needed. Start the language model now
+    // so its first words and voice warmup can happen at the same time.
+    if (!status.ready) void api.loadNeuralVoice().catch(error => {
+      ui('neural-voice-status').textContent = 'Voice error: ' + (error?.message || error);
+    });
+    return true;
+  } catch { return false; }
+}
+async function interruptMya() {
+  neuralVoicePlayer.cancel();
+  speechSession.cancel();
+  if (activeChatRequest) {
+    activeChatRequest.cancelled = true;
+    api.cancelLocalChat();
+    await activeChatRequest.done.catch(() => {});
+  }
+  playMyaGesture('Idle');
+  ui('stop-answer').disabled = !activeChatRequest;
+}
+async function sendMessage(textOverride = null, localOnly = false) {
+  if (activeChatRequest) return false;
   const input = ui('chat-input');
-  const text = input.value.trim();
+  const text = typeof textOverride === 'string' ? textOverride.trim() : input.value.trim();
   if (!text) return;
   const requestId = 'mya-' + ++chatSerial;
   input.value = '';
   message(text, 'user');
   showResearch(null);
   const bubble = message('…');
-  activeChatRequest = { id: requestId, bubble };
-  ui('state').textContent = currentSettings.webEnabled ? 'Thinking · research allowed' : 'Thinking';
+  let complete;
+  const request = { id: requestId, bubble, done:new Promise(resolve => { complete = resolve; }), voiceStreaming:false, voiceBuffer:'' };
+  activeChatRequest = request;
+  ui('state').textContent = currentSettings.webEnabled && !localOnly ? 'Thinking · research allowed' : 'Thinking locally';
   playMyaGesture('Think');
   ui('send').disabled = true;
   ui('stop-answer').disabled = false;
   try {
-    const result = await api.askLocalAI(text, requestId);
-    if (result.canceled) {
+    request.voiceStreaming = await beginStreamingVoice(request);
+    if (request.cancelled) { bubble.textContent = 'Response stopped.'; return; }
+    const result = await api.askLocalAI(text, requestId, localOnly);
+    if (result.canceled || request.cancelled) {
+      neuralVoicePlayer.cancel();
       bubble.textContent = bubble.textContent === '…' ? 'Response stopped.' :
         bubble.textContent + ' (stopped)';
     } else if (result.error) {
@@ -674,16 +750,21 @@ async function sendMessage() {
     } else {
       bubble.textContent = result.text;
       showResearch(result.research);
-      say(result.text);
+      if (request.voiceStreaming) {
+        if (request.voiceBuffer.trim()) neuralVoicePlayer.append(request.voiceBuffer);
+        request.voiceBuffer = '';
+        neuralVoicePlayer.endStream();
+      } else say(result.text);
       updateMemories().catch(()=>{});
     }
   } catch(error) {
     bubble.textContent = 'Mya AI error: ' + error.message;
     toast(error.message);
   } finally {
+    complete();
     if (activeChatRequest?.id === requestId) activeChatRequest = null;
     ui('send').disabled = false;
-    ui('stop-answer').disabled = true;
+    ui('stop-answer').disabled = !speaking && !neuralVoicePlayer.busy;
     if (!speaking) ui('state').textContent = 'Ready';
   }
 }
@@ -762,9 +843,11 @@ async function stopWatching() {
 }
 async function loadSettings() {
   currentSettings = await api.settings();
+  ui('chat-privacy').textContent = 'Conversation and neural voice run on this PC, except optional web search queries. Audio isn’t saved; transcripts follow your memory settings. Stop releases the microphone.';
   ui('talkativeness').value = currentSettings.talkativeness;
   ui('voice-enabled').checked = currentSettings.voiceEnabled;
   ui('voice-mode').value = currentSettings.voiceMode || 'neural';
+  ui('qwen-voice-description').value = currentSettings.qwenVoiceDescription || ui('qwen-voice-description').value;
   ui('voice-name').value = currentSettings.voiceName || 'af_heart';
   ui('voice-speed').value = currentSettings.voiceSpeed || 1;
   ui('economy-mode').checked = currentSettings.economyMode;
@@ -773,6 +856,7 @@ async function loadSettings() {
   ui('affection').value = currentSettings.affection ?? 0.95;
   ui('flirtation').value = currentSettings.flirtation ?? 0.95;
   ui('mature-banter').checked = currentSettings.matureBanter !== false;
+  ui('adult-mode').checked = currentSettings.adultMode === true;
   ui('web-enabled').checked = !!currentSettings.webEnabled;
   ui('auto-research').checked = currentSettings.autoResearch !== false;
   ui('memory-suggestions').checked = currentSettings.memorySuggestions !== false;
@@ -792,10 +876,16 @@ async function loadSettings() {
 }
 async function saveSettings() {
   try {
+    if (ui('adult-mode').checked && !currentSettings.adultMode &&
+        !confirm('Sexual mode is for adults 18+ only. Enable consensual adult conversation on this computer?')) {
+      ui('adult-mode').checked = false;
+      return;
+    }
     currentSettings = await api.updateSettings({
       talkativeness: Number(ui('talkativeness').value),
       voiceEnabled: ui('voice-enabled').checked,
       voiceMode: ui('voice-mode').value,
+      qwenVoiceDescription: ui('qwen-voice-description').value,
       voiceName: ui('voice-name').value,
       voiceSpeed: Number(ui('voice-speed').value),
       economyMode: ui('economy-mode').checked,
@@ -804,6 +894,7 @@ async function saveSettings() {
       affection: Number(ui('affection').value),
       flirtation: Number(ui('flirtation').value),
       matureBanter: ui('mature-banter').checked,
+      adultMode: ui('adult-mode').checked,
       webEnabled: ui('web-enabled').checked,
       webProvider: ui('web-provider').value,
       autoResearch: ui('auto-research').checked,
@@ -818,7 +909,7 @@ async function saveSettings() {
       mouthWidth: Number(ui('mouth-width').value),
       mouthHeight: Number(ui('mouth-height').value)
     });
-    if (currentSettings.quietMode) setWatching(false);
+    if (currentSettings.quietMode) { setWatching(false); await mic.stop(); await interruptMya(); }
     ui('web-api-key').value = '';
     await loadSettings();
     toast('Settings saved.');
@@ -963,10 +1054,14 @@ ui('clear-chat').addEventListener('click', async () => {
   ui('conversation').replaceChildren();
   message('New session. I won’t keep that conversation as context. ♡');
 });
+let micStarting = false;
 ui('mic-toggle').addEventListener('click', async () => {
+  if (mic.state !== 'idle') { await mic.stop(); return; }
+  if (micStarting) return;
+  micStarting = true;
+  ui('mic-toggle').disabled = true;
   try {
-    if (mic.state === 'recording') { await mic.stop(); return; }
-    if (mic.state !== 'idle') { await mic.cancel(); return; }
+    if (mic.state !== 'idle') { await mic.stop(); return; }
     let status = await api.listeningStatus();
     if (!status?.ready && status?.installed) {
       ui('mic-status').textContent = 'Loading installed Whisper model offline…';
@@ -979,18 +1074,23 @@ ui('mic-toggle').addEventListener('click', async () => {
       toast(detail);
       return;
     }
-    // Interrupt playback so Mya does not record her own speech.
-    neuralVoicePlayer.cancel();
-    speechSession.cancel();
-    playMyaGesture('Idle');
     await mic.start();
   } catch (error) {
     const detail = 'Microphone startup failed: ' + (error?.message || String(error));
     ui('mic-status').textContent = detail;
     toast(detail);
-  }
+  } finally { micStarting = false; ui('mic-toggle').disabled = false; }
 });
 ui('chat-input').addEventListener('keydown', event => { if (event.key === 'Enter') sendMessage(); });
+ui('preview-expression').addEventListener('click',()=>{
+  face?.setEmotion('happy');
+  setTimeout(()=>{if(!speaking)face?.setEmotion('neutral');},2000);
+});
+for (const [id,state] of [['motion-stand','WalkStop'],['motion-walk','WalkStart'],['motion-run','Run']]) {
+  ui(id).addEventListener('click',async()=>{
+    if(!await kawaii?.setLocomotion(state))toast('Locomotion clip unavailable; check local animation assets.');
+  });
+}
 ui('import-model').addEventListener('click', importModel);
 ui('change-avatar').addEventListener('click', importModel);
 ui('avatar-recenter').addEventListener('click', () => {
@@ -1009,19 +1109,28 @@ ui('refresh-sources').addEventListener('click', refreshSources);
 ui('start-watch').addEventListener('click', startWatching);
 ui('stop-watch').addEventListener('click', stopWatching);
 ui('save-settings').addEventListener('click', saveSettings);
+let voiceRefreshTimer=null;
 function showNeuralVoiceStatus(status) {
+  const qwen=currentSettings.voiceMode==='qwen';
+  clearTimeout(voiceRefreshTimer);
+  ui('qwen-voice-description').closest('label').hidden=!qwen;
+  ui('voice-name').closest('label').hidden=qwen;
+  ui('voice-speed').closest('label').hidden=qwen;
+  ui('install-voice').textContent=qwen?'Load Qwen voice':'Install neural voice';
   ui('neural-voice-status').textContent = status.ready
-    ? 'Neural voice ready · beautiful offline speech enabled'
-    : status.state === 'installing' || status.state === 'loading'
-      ? (status.message || 'Preparing Mya voice…')
-      : status.lastError
-        ? 'Voice error: ' + status.lastError
-        : status.installed ? 'Voice installed · loads when used' : 'Neural voice not installed yet';
-  ui('install-voice').disabled = status.ready || status.state === 'installing' || status.state === 'loading';
+    ? (qwen?'Qwen VoiceDesign ready locally':'Kokoro voice ready locally')
+    : status.loading || status.state === 'installing' || status.state === 'loading'
+      ? (status.message || (qwen?'Preparing Qwen VoiceDesign on the GPU…':'Preparing Mya voice…'))
+      : status.error || status.lastError
+        ? 'Voice error: ' + (status.error || status.lastError)
+        : status.installed ? 'Voice installed · loads when used' : qwen?'Qwen VoiceDesign runtime/model not installed yet':'Neural voice not installed yet';
+  ui('install-voice').disabled = status.ready || (qwen && !status.installed) || status.state === 'installing' || status.state === 'loading' || status.loading;
   // A missing Kokoro model must not disable testing the built-in Windows
   // speech fallback. Both paths are testable without a chat response.
   ui('preview-neural-voice').disabled = false;
   ui('preview-neural-voice').textContent = status.ready ? 'Hear Mya\'s voice' : 'Test Windows voice';
+  if(!status.ready && (status.loading || status.state==='installing' || status.state==='loading'))
+    voiceRefreshTimer=setTimeout(refreshNeuralVoice,1200);
 }
 async function refreshNeuralVoice() {
   try { showNeuralVoiceStatus(await api.neuralVoiceStatus()); }
@@ -1053,7 +1162,9 @@ ui('install-listening').addEventListener('click',async()=>{
 });
 ui('install-voice').addEventListener('click', async () => {
   ui('install-voice').disabled = true;
-  ui('neural-voice-status').textContent = 'Downloading Mya voice assets locally. First install requires internet…';
+  ui('neural-voice-status').textContent = currentSettings.voiceMode==='qwen'
+    ? 'Loading installed Qwen VoiceDesign locally…'
+    : 'Downloading Mya voice assets locally. First install requires internet…';
   const poll = setInterval(refreshNeuralVoice, 1200);
   try {
     const result = await api.installNeuralVoice();
@@ -1062,6 +1173,9 @@ ui('install-voice').addEventListener('click', async () => {
     else toast('Voice installation failed: ' + (result.error || result.lastError || 'unknown'));
   } catch(error) { toast('Voice installation failed: ' + error.message); }
   finally { clearInterval(poll); await refreshNeuralVoice(); }
+});
+ui('voice-mode').addEventListener('change',async()=>{
+  await saveSettings(); await refreshNeuralVoice();
 });
 ui('preview-neural-voice').addEventListener('click', async () => {
   try {
@@ -1080,8 +1194,8 @@ ui('preview-neural-voice').addEventListener('click', async () => {
     }
     const neuralReady = currentSettings.voiceMode !== 'system' && (await api.neuralVoiceStatus()).ready;
     ui('neural-voice-status').textContent = neuralReady
-      ? 'Testing Kokoro voice output…'
-      : 'Testing Windows speech fallback (Kokoro not selected or not ready)…';
+      ? currentSettings.voiceMode==='qwen'?'Testing Qwen VoiceDesign output…':'Testing Kokoro voice output…'
+      : 'Testing Windows speech fallback (selected voice not ready)…';
     await say('Hey! It’s Mya. How does my voice sound? I’m excited to talk with you!');
   } catch (error) {
     const detail = 'Voice preview failed: ' + (error?.message || String(error));
@@ -1091,6 +1205,7 @@ ui('preview-neural-voice').addEventListener('click', async () => {
 });
 ui('stop-neural-voice').addEventListener('click', () => {
   neuralVoicePlayer.cancel(); speechSession.cancel();
+  void refreshNeuralVoice();
 });
 function renderEngineStatus(info) {
   if (!info) return;
@@ -1113,7 +1228,7 @@ function renderEngineStatus(info) {
   ui('open-brain-setup').classList.toggle('hidden',info.ready||info.state==='starting');
   ui('brain-install-controls').classList.toggle('hidden',info.ready);
   if(!info.ready && info.state!=='starting')ui('state').textContent='Brain not ready';
-  else if(info.ready && !activeChatRequest)ui('state').textContent='Ready to talk';
+  else if(info.ready && !activeChatRequest && !speaking && !neuralVoicePlayer.busy)ui('state').textContent='Ready to talk';
 }
 async function refreshEngineStatus() {
   try { renderEngineStatus(await api.engineStatus()); }
@@ -1157,7 +1272,7 @@ ui('cancel-brain-install').addEventListener('click',async()=>{
   await api.cancelBrainInstall();
   ui('brain-download-progress').textContent='Canceling installation…';
 });
-ui('stop-answer').addEventListener('click', () => api.cancelLocalChat());
+ui('stop-answer').addEventListener('click', () => interruptMya());
 ui('clear-web-key').addEventListener('click', async () => {
   await api.updateSettings({clearWebKey: true});
   ui('web-api-key').value = '';
@@ -1220,13 +1335,13 @@ ui('preview-wave').addEventListener('click', () => {
 ui('minimize').addEventListener('click', async () => {
   neuralVoicePlayer.cancel();
   speechSession.cancel();
-  await mic.cancel();
+  await mic.stop();
   api.minimize();
 });
 ui('quit').addEventListener('click', async () => {
   neuralVoicePlayer.cancel();
   speechSession.cancel();
-  await mic.cancel();
+  await mic.stop();
   api.quit();
 });
 function alignWalkingFeet() {
@@ -1269,9 +1384,10 @@ api.onWalkRequest(async () => {
       return;
     }
     if (generation!==walkGeneration) return;
-    if (!controller.play('Walk',0.2)) return;
+    if (!(controller.layered ? await controller.setLocomotion('Walk') : controller.play('Walk',0.2))) return;
     if (!await api.startDesktopWalk()) {
-      controller.play('Idle');
+      if (controller.layered) void controller.setLocomotion('BaseIdle');
+      else controller.play('Idle');
       toast('Desktop walking could not start.');
     }
   } catch(error) { toast('Walking: '+error.message); }
@@ -1292,6 +1408,7 @@ api.onWalkState(state => {
     walking=false;
     characterYaw=walkBaseYaw;
     if (character) moveToRest();
+    if (kawaii?.layered) void kawaii.setLocomotion('BaseIdle');
     if (!kawaii?.play('Idle',0.2)) procedural?.play('Idle');
     nextIdleMoment=performance.now()+10000;
   }

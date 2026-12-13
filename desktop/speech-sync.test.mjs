@@ -22,6 +22,7 @@ test('starting, boundaries, cancellation and stale speech events are coordinated
     constructor(text) { this.text = text; }
   }
   const speech = {
+    getVoices() { return [{localService:true,lang:'en-US'}]; },
     last: null,
     cancel() {},
     speak(utterance) { this.last = utterance; }
@@ -51,4 +52,15 @@ test('starting, boundaries, cancellation and stale speech events are coordinated
 });
 test('disabled output does not start audio', () => {
   assert.equal(new SpeechSync().speak('No audio', { enabled: false }), false);
+});
+
+test('system speech pauses for suspected input and resumes if it was noise', () => {
+  const existing=globalThis.speechSynthesis;
+  const events=[];
+  globalThis.speechSynthesis={paused:false,pause(){this.paused=true;events.push('pause');},resume(){this.paused=false;events.push('resume');}};
+  try {
+    const sync=new SpeechSync();sync.active=true;sync.utterance={};
+    sync.pauseForInput();sync.resumeAfterInput();
+    assert.deepEqual(events,['pause','resume']);
+  } finally { globalThis.speechSynthesis=existing; }
 });

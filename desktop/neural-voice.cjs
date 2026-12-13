@@ -129,10 +129,12 @@ class MyaNeuralVoice {
     return this.activeInstall;
   }
   async synthesize(text, { voice='af_heart', speed=1 } = {}) {
-    if (this.state !== 'ready') throw Error('Mya neural voice is not running');
     if (!VALID_VOICES.has(voice)) throw Error('Unknown Mya voice');
     const clean = String(text || '').trim();
     if (!clean || clean.length > 1200) throw Error('Speech text must be 1 to 1200 characters');
+    // A reply may arrive while the installed voice is warming. Let language
+    // generation and voice loading overlap instead of dropping the first line.
+    if (this.state !== 'ready') await this.init({allowDownload:false});
     return this._request('speak', { text:clean, voice, speed }, 60000);
   }
   cancel(id) {

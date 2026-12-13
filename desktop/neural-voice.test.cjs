@@ -52,6 +52,15 @@ test('previously installed voice initializes without internet permission', async
   assert.equal(next.worker.messages[0].allowDownload,false);
   next.stop();
 });
+test('first synthesis waits for an installed voice to load without downloading',async t=>{
+  const voice=fresh(t);await voice.init({allowDownload:true});voice.stop();
+  const next=new MyaNeuralVoice({dataDir:voice.dataDir,WorkerType:FakeWorker});
+  const bytes=await next.synthesize('Hi Mya');
+  assert.equal(bytes.length,50);
+  assert.deepEqual(next.worker.messages.map(x=>x.type),['init','speak']);
+  assert.equal(next.worker.messages[0].allowDownload,false);
+  next.stop();
+});
 test('stop is safe and releases all pending voice workers',async t=>{
   const voice=fresh(t); await voice.init({allowDownload:true});
   const worker=voice.worker;

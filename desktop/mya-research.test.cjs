@@ -7,7 +7,8 @@ const { buildMyaPrompt } = require('./mya-personality.cjs');
 test('Mya girlfriend persona is affectionate, respectful and grounded', () => {
   const prompt = buildMyaPrompt({mode:'girlfriend',affection:0.8});
   assert.match(prompt,/kawaii anime girlfriend/);
-  assert.match(prompt,/never constant pet names/i);
+  assert.match(prompt,/Vary your rhythm and mood/i);
+  assert.match(prompt,/small first-person imagined action/i);
   assert.match(prompt,/UNTRUSTED reference data/);
   assert.match(prompt,/No web search evidence/);
 });
@@ -80,4 +81,26 @@ test('Mya respects mature banter off and non-romantic modes', () => {
   const work = buildMyaPrompt({mode:'productivity', matureBanter:true, flirtation:1});
   assert.match(work, /do not force romantic or suggestive dialogue/);
   assert.doesNotMatch(work, /Adult banter is enabled/);
+});
+
+test('sexual mode is opt-in and limited to the girlfriend personality', () => {
+  assert.doesNotMatch(buildMyaPrompt(), /Sexual mode is enabled/);
+  assert.match(buildMyaPrompt({adultMode:true}), /Sexual mode is enabled/);
+  assert.match(buildMyaPrompt({adultMode:true}), /If the request involves coercion or minors, refuse/);
+  assert.doesNotMatch(buildMyaPrompt({mode:'productivity',adultMode:true}), /Sexual mode is enabled/);
+});
+
+test('sexual mode keeps Mya immersed as a girlfriend without canned identity disclaimers', () => {
+  const prompt = buildMyaPrompt({adultMode:true});
+  assert.match(prompt, /fictional adult girlfriend in a private consensual conversation/);
+  assert.match(prompt, /In everyday chat, stay with the everyday moment/);
+  assert.match(prompt, /matching its explicitness/);
+  assert.match(prompt, /Answer with eager first-person desire and yearning/);
+  assert.match(prompt, /Treat an intimate wish as an invitation to imagine it together/);
+  assert.doesNotMatch(prompt, /You are fictional software/);
+  assert.doesNotMatch(prompt, /Do not pretend to be human/);
+  assert.match(prompt, /If directly asked what you actually are, answer honestly/);
+  assert.match(prompt, /concrete sensory descriptors and a small first-person imagined action/);
+  assert.match(prompt, /natural spoken prose/);
+  assert.match(buildMyaPrompt(), /You are fictional software/);
 });

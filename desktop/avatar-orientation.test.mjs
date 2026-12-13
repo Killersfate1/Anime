@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {autoUprightAvatar,assessAvatarUp,rotateAvatarManual} from './avatar-orientation.mjs';
+import {autoFaceCamera,autoUprightAvatar,assessAvatarFacing,assessAvatarUp,rotateAvatarManual} from './avatar-orientation.mjs';
 
 function makeRig(rot=0){
   const root=new THREE.Group();
@@ -46,4 +46,13 @@ test('keeps rig unchanged when target head or hips are unavailable',()=>{
   const result=autoUprightAvatar(scene);
   assert.equal(result.corrected,false);
   assert.ok(before.equals(scene.quaternion));
+});
+test('turns a sideways rig to face the camera at its root only',()=>{
+  const {root,head,hips}=makeRig(0);
+  root.rotation.y=Math.PI/2;root.updateWorldMatrix(true,true);
+  const headPosition=head.position.clone(),hipsPosition=hips.position.clone();
+  assert.ok(assessAvatarFacing(root).dot<0.1);
+  assert.equal(autoFaceCamera(root).corrected,true);
+  assert.ok(assessAvatarFacing(root).dot>0.99);
+  assert.ok(head.position.equals(headPosition)&&hips.position.equals(hipsPosition));
 });

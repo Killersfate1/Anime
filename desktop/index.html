@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none';">
 <title>Mya — Relay AI Kawaii</title>
 <script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/","@pixiv/three-vrm":"./node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"}}</script>
 <link rel="stylesheet" href="./ui.css">
@@ -43,17 +43,17 @@
       <div class="chat-actions">
         <span id="local-ai-status" class="hint">Mya: waking up…</span>
         <button id="open-brain-setup" class="hidden">Install Mya's brain</button>
-        <button id="stop-answer" disabled title="Interrupt the current local AI response">Stop response</button>
+        <button id="stop-answer" disabled title="Interrupt Mya's current response">Stop response</button>
         <button id="clear-chat" title="Clear this session's conversation context">Clear session</button>
       </div>
       <div class="composer">
         <input id="chat-input" maxlength="2000" placeholder="Talk to Mya…" aria-label="Message Mya">
-        <button id="mic-toggle" type="button" aria-pressed="false" title="Start push-to-talk microphone recording">🎙</button>
+        <button id="mic-toggle" type="button" aria-pressed="false" title="Start continuous local listening">🎙 Listen</button>
         <button id="send" class="primary" title="Send message">➤</button>
       </div>
-      <p class="hint" id="mic-status" aria-live="polite">Microphone OFF · Install local listening in Settings, then click 🎙 to talk</p>
+      <p class="hint" id="mic-status" aria-live="polite">Microphone OFF · Install local listening in Settings, then click Listen to talk naturally</p>
       <div id="research-output" class="research-output hidden" aria-live="polite"></div>
-      <p class="hint">AI conversation stays local. Internet research is optional and sends only approved search queries online.</p>
+      <p class="hint" id="chat-privacy">Conversation and neural voice run on this PC, except optional web search queries. Audio isn’t saved; transcripts follow your memory settings. Stop releases the microphone.</p>
     </section>
     <section id="tab-screen" class="tab-content hidden">
       <div class="control-group">
@@ -96,6 +96,8 @@
         <label>Affection <input id="affection" type="range" min="0" max="1" step="0.05" value="0.95"></label>
         <label>Flirtation <input id="flirtation" type="range" min="0" max="1" step="0.05" value="0.95"></label>
         <label class="check"><input type="checkbox" id="mature-banter" checked> Mature banter: bolder teasing, suggestive innuendo and adult language</label>
+        <label class="check"><input type="checkbox" id="adult-mode"> Sexual mode (18+): opt-in intimate conversation</label>
+        <p class="hint">Immersive girlfriend roleplay with a bolder sexual personality. Only applies to girlfriend mode. Off by default; confirm before enabling. You can turn it off here at any time.</p>
         <p class="hint">Mya defaults to confident, romantic and extremely chatty. She stays useful for gaming and work instead of flirting through every serious answer. Mature banter is suggestive, not graphic.</p>
       </div>
       <div class="ai-controls">
@@ -116,7 +118,7 @@
       </div>
       <div class="ai-controls" id="mya-listening">
         <strong>Let Mya hear you</strong>
-        <p class="hint">Mya can recognize your voice locally with Whisper Tiny English. Install once with permission; then press the microphone to talk. No recording is sent to a speech service.</p>
+        <p class="hint">Mya can recognize your voice locally with Whisper Tiny English. Install once with permission, then click Listen for a continuous local conversation. The microphone stays on only while Listen is active; Stop instantly releases it. Audio is transcribed on this computer and is never sent to a speech service.</p>
         <div class="controls"><button id="install-listening">Install local listening</button><span id="listening-status" class="hint">Not installed</span></div>
       </div>
       <div class="ai-controls" id="mya-neural-voice">
@@ -126,8 +128,12 @@
         <label>Voice engine
           <select id="voice-mode">
             <option value="neural" selected>Mya Neural · on-device Kokoro</option>
+            <option value="qwen">Mya VoiceDesign · local Qwen3-TTS</option>
             <option value="system">Windows voice · backup</option>
           </select>
+        </label>
+        <label>Describe Mya's Qwen voice
+          <input id="qwen-voice-description" maxlength="500" value="A warm, youthful adult woman with a clear gentle voice, soft brightness, natural American English, playful warmth, and expressive but restrained emotion. Speak like a close, attentive companion, never breathy or exaggerated.">
         </label>
         <label>Choose her voice
           <select id="voice-name">
@@ -148,13 +154,15 @@
           <button id="stop-neural-voice">Stop speech</button>
         </div>
         <p class="hint" id="neural-voice-status" aria-live="polite">Neural voice not installed.</p>
-        <p class="hint">Voice model: Kokoro 82M, Apache-2.0. Synthesis is generated on your computer. Model downloads occur only after you click Install voice. No voice cloning or recordings are required.</p>
+        <p class="hint">Kokoro stays available for quick, light speech. Qwen VoiceDesign uses your description and the separate local 1.7B model. When the fast GPU runtime is installed, Mya prepares it on launch and plays audio as Qwen generates it. If USB devices disconnect while Qwen speaks, choose Kokoro here to check whether the lighter voice helps. No voice recording is needed. Conversation audio remains on this PC.</p>
       </div>
       <label class="check"><input id="economy-mode" type="checkbox"> Economy mode (30 second samples)</label>
       <label class="check"><input id="quiet-mode" type="checkbox"> Quiet mode (also stops screen monitoring)</label>
       <div class="controls"><button id="save-settings" class="primary">Save settings</button><button id="change-avatar">Change avatar</button></div>
       <div class="face-tools">
         <strong>Animation diagnostics</strong>
+        <p class="hint">Synty supplies the standing and walking foundation. Kawaii supplies Mya’s conversational gestures.</p>
+        <div class="controls"><button id="motion-stand">Stand</button><button id="motion-walk">Preview walk</button><button id="motion-run">Preview run</button></div>
         <label class="check"><input type="checkbox" id="force-procedural"> Use backup movement if Kawaii animations leave Mya frozen</label>
         <p class="hint" id="animation-diagnostics">Original model preserved. Kawaii FBX remains available when backup movement is off.</p>
         <p class="hint" id="material-diagnostics">Material inspection appears after importing an avatar.</p>
@@ -173,7 +181,7 @@
           <label>Height <input type="range" id="mouth-height" min="0.002" max="0.06" step="0.001"></label>
           <label class="check"><input type="checkbox" id="mouth-face-back"> Flip mouth direction</label>
         </div>
-        <div class="controls"><button id="preview-voice">Test voice + mouth</button><button id="preview-wave">Test Kawaii wave</button><button id="check-mya">Check services</button></div>
+        <div class="controls"><button id="preview-voice">Test voice + mouth</button><button id="preview-wave">Test Kawaii wave</button><button id="preview-expression">Test smile</button><button id="check-mya">Check services</button></div>
         <p id="mya-diagnostics" class="hint" aria-live="polite">Run Check services to verify model and local services.</p>
         <p class="hint" id="speech-diagnostics">Voice uses the installed system TTS voice. This is a calibration preview, not verified lip sync.</p>
       </div>

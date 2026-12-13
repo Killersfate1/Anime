@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {retargetHumanoidClip} from './retarget-humanoid.mjs';
+test('retarget preserves live target pose and hips position while producing bound rotation tracks',()=>{
+  const target=new THREE.Group(),hip=new THREE.Bone(),arm=new THREE.Bone();
+  hip.name='hips';arm.name='arm';hip.position.y=1;arm.position.x=.5;target.add(hip);hip.add(arm);target.rotation.y=Math.PI;
+  const source=new THREE.Group(),sourceHip=new THREE.Bone(),sourceArm=new THREE.Bone();
+  sourceHip.name='sourceHip';sourceArm.name='sourceArm';source.add(sourceHip);sourceHip.add(sourceArm);
+  const q=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),.5);
+  const clip=new THREE.AnimationClip('wave',1,[new THREE.QuaternionKeyframeTrack('sourceArm.quaternion',[0,1],[0,0,0,1,...q.toArray()])]);
+  const before=target.toJSON();
+  const baked=retargetHumanoidClip(target,source,clip,{hips:'sourceHip',arm:'sourceArm'});
+  assert.deepEqual(target.toJSON(),before);
+  assert.equal(baked.tracks.length,2);assert.ok(baked.tracks.every(t=>t.name.endsWith('.quaternion')));
+  const mesh=new THREE.SkinnedMesh();mesh.skeleton=new THREE.Skeleton([hip,arm]);
+  const mixer=new THREE.AnimationMixer(mesh);mixer.clipAction(baked).play();mixer.update(.5);
+  assert.ok(arm.quaternion.angleTo(new THREE.Quaternion())>.2);
+  assert.deepEqual(hip.position.toArray(),[0,1,0]);
+});

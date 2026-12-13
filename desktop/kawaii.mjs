@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { retargetHumanoidClip } from './retarget-humanoid.mjs';
+import { createFingerCurlOffsets, curlFingerTracks } from './finger-pose.mjs';
+import syntyRest from './synty-rest.mjs';
 
 // Source Kawaii humanoid rig names were inspected in the FBX importer .meta.
 // Target bone names were inspected in the original, user-provided Mya GLB.
@@ -30,7 +33,7 @@ for (const side of ['l', 'r']) {
 const normalize = name => String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
 const keyOfTargetBone = name => name.toLowerCase().replace(/_\d+$/, '');
 
-const VRM_TO_FBX = {
+export const VRM_TO_FBX = {
   hips: 'Hips', spine: 'Spine', chest: 'Chest',
   neck: 'Neck', head: 'Head',
   leftShoulder: 'Shoulder_L', rightShoulder: 'Shoulder_R',
@@ -52,6 +55,18 @@ const SYNTY_NAMES = {
   'Lower Leg_L':'LowerLeg_L', 'Lower Leg_R':'LowerLeg_R', Foot_L:'Ankle_L', Foot_R:'Ankle_R',
   Toes_L:'Ball_L', Toes_R:'Ball_R'
 };
+for (const [side, suffix] of [['left', 'L'], ['right', 'R']]) {
+  for (const finger of ['Thumb', 'Index', 'Middle', 'Ring', 'Little']) {
+    for (const joint of ['Proximal', 'Intermediate', 'Distal'])
+      VRM_TO_FBX[side + finger + joint] = finger + ' ' + joint + '_' + suffix;
+  }
+}
+const SYNTY_BONES = {hips:'Hips',spine:'Spine_01',chest:'Spine_02',upperChest:'Spine_03',neck:'Neck',head:'Head',
+  leftShoulder:'Clavicle_L',rightShoulder:'Clavicle_R',leftUpperArm:'Shoulder_L',rightUpperArm:'Shoulder_R',
+  leftLowerArm:'Elbow_L',rightLowerArm:'Elbow_R',leftHand:'Hand_L',rightHand:'Hand_R',
+  leftUpperLeg:'UpperLeg_L',rightUpperLeg:'UpperLeg_R',leftLowerLeg:'LowerLeg_L',rightLowerLeg:'LowerLeg_R',
+  leftFoot:'Ankle_L',rightFoot:'Ankle_R',leftToes:'Ball_L',rightToes:'Ball_R'};
+const BASE_STATES=new Set(['BaseIdle','Walk','Run','WalkStart','WalkStop']);
 function getSkinnedMesh(object) {
   let found = null;
   object.traverse(node => {
@@ -65,6 +80,10 @@ export class MyaKawaiiAnimation {
     this.character = character;
     this.vrm = vrm;
     this.skinnedMesh = getSkinnedMesh(character);
+    this.restCharacter = character.clone(true);
+    this.fingerCurlOffsets = vrm ? createFingerCurlOffsets(vrm.humanoid, character) : new Map();
+    // Tracks are rebound to live bone UUIDs below. The VRM bones may be
+    // siblings of its skinned meshes, so search the whole character tree.
     this.mixer = new THREE.AnimationMixer(character);
     this.fbxLoader = new FBXLoader();
     this.actions = new Map();
@@ -82,7 +101,13 @@ export class MyaKawaiiAnimation {
     this.ready = false;
     this.disposed = false;
     this.maxCachedActions = 4;
+    this.baseState='BaseIdle'; this.baseAction=null; this.baseWanted='BaseIdle'; this.layered=false;
     this.mixer.addEventListener('finished', event => {
+      if (event.action===this.baseAction) {
+        if(this.baseState==='WalkStart') this.setLocomotion('Walk');
+        else if(this.baseState==='WalkStop') this.setLocomotion('BaseIdle');
+        return;
+      }
       if (event.action === this.activeAction &&
           this.state !== 'Idle' && this.state !== 'Talk') this.play('Idle');
     });
@@ -98,6 +123,8 @@ export class MyaKawaiiAnimation {
     }
     try {
       this.available = new Set(await bridge.animationList());
+      this.layered=!!this.vrm && this.available.has('BaseIdle');
+      if(this.layered) await this.setLocomotion('BaseIdle');
       if (this.disposed) return false;
       let loaded = await this._ensure('Idle');
       if (!loaded && !this.disposed) {
@@ -108,7 +135,7 @@ export class MyaKawaiiAnimation {
       this.ready = !!loaded && this.actions.has(this.idleState);
       if (this.ready) this.play(this.wantedState || 'Idle');
       status(this.ready
-        ? (this.idleState==='Idle'?'Kawaii':'Synty')+' idle ready; gestures load on demand'
+        ? this.layered ? 'Synty locomotion + Kawaii gestures' : 'Kawaii idle ready; gestures load on demand'
         : 'Kawaii retargeting unavailable; model stays visible');
       return this.ready;
     } catch (error) {
@@ -170,7 +197,9 @@ export class MyaKawaiiAnimation {
       // Kawaii FBXs may prefix humanoid bones with namespace or rig prefixes
       // (e.g. mixamorig:Hips). The old exact-only lookup missed valid rigs.
       const sourceBoneName = name => {
-        const mapped = file.pack === 'synty' ? SYNTY_NAMES[name] : name;
+        // VRM mappings already use Synty's actual bone names. Only the
+        // original GLB mapping needs its Kawaii names translated.
+        const mapped = file.source === 'synty' && !this.vrm ? (SYNTY_NAMES[name] || name) : name;
         if (!mapped) return undefined;
         const normalized=normalize(mapped);
         return byName.get(normalized) ||
@@ -179,7 +208,7 @@ export class MyaKawaiiAnimation {
       const names = {};
       if (this.vrm?.humanoid) {
         const skinnedBoneNames = new Set(this.skinnedMesh.skeleton.bones.map(b => b.name));
-        for (const [humanBone, sourceName] of Object.entries(VRM_TO_FBX)) {
+        for (const [humanBone, sourceName] of Object.entries(file.source==='synty'?SYNTY_BONES:VRM_TO_FBX)) {
           const targetBone = this.vrm.humanoid.getRawBoneNode?.(humanBone);
           const sourceBone = sourceBoneName(sourceName);
           if (targetBone && skinnedBoneNames.has(targetBone.name) && sourceBone)
@@ -200,20 +229,34 @@ export class MyaKawaiiAnimation {
       if (!clip) throw new Error('No animation in source FBX');
       const pelvis = this.vrm?.humanoid?.getRawBoneNode?.('hips') ||
         this.skinnedMesh.skeleton.bones.find(b => keyOfTargetBone(b.name) === 'pelvis');
-      // SkeletonUtils samples by mutating its target. Never use the visible
-      // avatar as that target: lazy-loading an action would snap its pose.
-      const clone = SkeletonUtils.clone(this.character);
-      const target = getSkinnedMesh(clone);
-      if (!target) throw Error('Cloned target has no skeleton');
-      target.skeleton.pose();
-      clone.updateMatrixWorld(true);
-      const retargeted = SkeletonUtils.retargetClip(target, source, clip, {
+      // Kawaii files are Z-up. Convert only the source container, leaving
+      // the animated root and Mya's original skeleton untouched.
+      const sourceContainer = new THREE.Group();
+      sourceContainer.rotation.x = file.source==='synty' ? 0 : -Math.PI / 2;
+      if(this.vrm) sourceContainer.add(sourceRoot);
+      sourceContainer.updateMatrixWorld(true);
+      // SkeletonUtils mutates its sampling target; use a disposable clone for
+      // non-VRM characters as well, never the visible character.
+      const clone = this.vrm ? null : SkeletonUtils.clone(this.character);
+      const target = clone && getSkinnedMesh(clone);
+      if (target) { target.skeleton.pose(); clone.updateMatrixWorld(true); }
+      if (!this.vrm && !target) throw Error('Cloned target has no skeleton');
+      const retargeted = this.vrm
+        ? retargetHumanoidClip(this.restCharacter, sourceContainer, clip, names,30,file.source==='synty'?syntyRest:null)
+        : SkeletonUtils.retargetClip(target, source, clip, {
         names,
         hip: pelvis ? names[pelvis.name] || 'Hips' : 'Hips',
         hipInfluence: new THREE.Vector3(0, 0, 0),
         useFirstFramePosition: false,
         fps: 24
       });
+      if (this.vrm && file.source !== 'synty')
+        curlFingerTracks(retargeted, this.fingerCurlOffsets, state === 'Idle' ? 1 : state === 'Wave' ? 0.35 : 0.75);
+      if(this.layered) {
+        const lower=new Set(['hips','leftUpperLeg','rightUpperLeg','leftLowerLeg','rightLowerLeg','leftFoot','rightFoot','leftToes','rightToes']
+          .map(name=>this.vrm.humanoid.getRawBoneNode(name)?.name));
+        retargeted.tracks=retargeted.tracks.filter(track=>lower.has(track.name.match(/\.bones\[([^\]]+)\]/)?.[1])===BASE_STATES.has(state));
+      }
       if (!retargeted || !retargeted.tracks.length || !Number.isFinite(retargeted.duration) ||
           retargeted.duration <= 0) throw new Error('Retarget produced no usable tracks');
 
@@ -267,7 +310,8 @@ export class MyaKawaiiAnimation {
   _limitCache() {
     while (this.actions.size > this.maxCachedActions) {
       const candidates = [...this.actions.keys()]
-        .filter(state => state !== this.idleState && state !== this.wantedState &&
+        .filter(state => state !== this.idleState && state !== this.wantedState && state !== this.baseWanted &&
+          this.actions.get(state) !== this.baseAction &&
           this.actions.get(state) !== this.activeAction)
         .sort((a,b) => (this.lastUsed.get(a) || 0) - (this.lastUsed.get(b) || 0));
       if (!candidates.length) break;
@@ -303,6 +347,17 @@ export class MyaKawaiiAnimation {
     if (previous && previous !== next) next.crossFadeFrom(previous, transitionSeconds, true);
     next.play();
     this._limitCache();
+    return true;
+  }
+  async setLocomotion(state) {
+    if(!BASE_STATES.has(state) || !this.available.has(state)) return false;
+    this.baseWanted=state;
+    if(!await this._ensure(state) || this.disposed || this.baseWanted!==state) return false;
+    const next=this.actions.get(state),previous=this.baseAction;
+    if(next===previous && next.isRunning())return true;
+    this.baseAction=next; this.baseState=state;
+    next.reset().setEffectiveWeight(1).play();
+    if(previous && previous!==next)next.crossFadeFrom(previous,.25,false);
     return true;
   }
 

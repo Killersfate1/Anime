@@ -10,6 +10,7 @@ const VOICES = new Set(['af_heart','af_bella','af_nicole','af_sarah','af_kore','
 let engine = null;
 let loading = null;
 const canceled = new Set();
+let speechQueue=Promise.resolve();
 
 function report(type, value = {}) {
   parentPort.postMessage({ type, ...value });
@@ -63,7 +64,16 @@ parentPort.on('message', async msg => {
       throw Error('Voice text must be 1–1200 characters');
     const speed = Math.min(1.3, Math.max(0.8, Number(msg.speed) || 1));
     if (canceled.has(msg.id)) { canceled.delete(msg.id); return; }
-    const audio = await engine.generate(msg.text, { voice: msg.voice, speed });
+    const previous=speechQueue;
+    let release;
+    speechQueue=new Promise(resolve=>{release=resolve;});
+    await previous;
+    let audio;
+    try {
+      if(canceled.has(msg.id)){canceled.delete(msg.id);return;}
+      // Pronunciation only; the displayed reply and saved transcript retain Mya.
+      audio = await engine.generate(msg.text.replace(/\bMya\b/g,'Maya'), { voice: msg.voice, speed });
+    } finally { release(); }
     if (canceled.has(msg.id)) { canceled.delete(msg.id); return; }
     const wav = audio.toWav();
     const bytes = wav instanceof ArrayBuffer
