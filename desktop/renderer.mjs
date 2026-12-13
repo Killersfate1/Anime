@@ -23,6 +23,13 @@ let walkDirection = 1;
 let walkBaseYaw = 0;
 let walkCameraPending = false;
 const mic = new MyaContinuousConversation(api, {
+  onLevel: level => {
+    const db=20*Math.log10(Math.max(0.0001,level));
+    ui('mic-level').value=Math.max(0,Math.min(100,(db+60)*100/60));
+  },
+  onCapture: capture => {
+    ui('mic-device').textContent=capture?capture.device+' · '+capture.rate+' Hz · '+capture.mode:'No active microphone';
+  },
   onStatus: (status) => {
     const labels = {
       idle: 'Microphone OFF · Click Listen to start a local continuous conversation',
@@ -37,6 +44,9 @@ const mic = new MyaContinuousConversation(api, {
     ui('mic-toggle').textContent = status === 'requesting' ? 'Cancel microphone' : active ? '■ Stop listening' : '🎙 Listen';
     ui('mic-toggle').setAttribute('aria-pressed', active ? 'true' : 'false');
     ui('mic-toggle').disabled = false;
+    if (status === 'idle') {
+      neuralVoicePlayer.resumeAfterInput(); speechSession.resumeAfterInput();
+    }
     if (status === 'hearing') {
       playMyaGesture('Waiting');
       face?.setEmotion('curious');
@@ -1057,7 +1067,7 @@ ui('clear-chat').addEventListener('click', async () => {
 let micStarting = false;
 ui('mic-toggle').addEventListener('click', async () => {
   if (mic.state !== 'idle') { await mic.stop(); return; }
-  if (micStarting) return;
+  if (micStarting || mic.stopping) return;
   micStarting = true;
   ui('mic-toggle').disabled = true;
   try {

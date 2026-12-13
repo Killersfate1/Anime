@@ -76,3 +76,30 @@ test('stopping while microphone permission is pending cannot activate capture la
   const starting=mic.start();await mic.stop();resolveArm(true);await starting;
   assert.equal(mic.state,'idle');assert.equal(mic.stream,null);assert.ok(!events.includes('listening'));
 });
+
+test('capture survives denied silent sink and falls back to hardware rate',async()=>{
+  class FakeAudioContext {
+    constructor(options){if(options)throw Error('Unsupported sample rate');this.sampleRate=48000;this.sinkId='';}
+    async setSinkId(){throw Error('Permission denied');}
+  }
+  const context=await createCaptureAudioContext(FakeAudioContext);
+  assert.equal(context.sampleRate,48000);
+});
+test('empty recognition is normal and another utterance still works',async()=>{
+  let attempts=0;const texts=[];
+  const {mic,errors}=setup(async()=>++attempts===1?{error:'I could not hear clear speech. Try speaking again.'}:{text:'hello'},text=>texts.push(text));
+  feed(mic,0.1,400);feed(mic,0,800);await tick();
+  feed(mic,0.1,400);feed(mic,0,800);await tick();
+  assert.deepEqual(errors,[]);assert.deepEqual(texts,['hello']);await mic.stop();
+});
+test('idle stop keeps an already loaded local model warm',async()=>{
+  let canceled=0;
+  const mic=new MyaContinuousConversation({disarmMicrophone(){},cancelTranscription(){canceled++;}});
+  mic.state='listening';await mic.stop();assert.equal(canceled,0);
+});
+test('live meter updates from incoming PCM and resets on stop',async()=>{
+  const levels=[];
+  const mic=new MyaContinuousConversation({disarmMicrophone(){}},{onLevel:x=>levels.push(x)});
+  mic.state='listening';feed(mic,0.02,160);
+  assert.ok(levels.some(x=>x>0.019));await mic.stop();assert.equal(levels.at(-1),0);
+});

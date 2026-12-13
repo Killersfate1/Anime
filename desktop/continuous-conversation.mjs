@@ -6,24 +6,26 @@ export async function createCaptureAudioContext(AudioContextType=globalThis.Audi
   // the user's speakers as a second output device beside Mya's voice.
   let context;
   try { context=new AudioContextType({sampleRate:16000,sinkId:{type:'none'}}); }
-  catch { context=new AudioContextType({sampleRate:16000}); }
-  try {
-    if(context.sinkId?.type!=='none' && typeof context.setSinkId==='function')
-      await context.setSinkId({type:'none'});
-    return context;
-  } catch(error) {
-    try { await context.close?.(); } catch {}
-    throw error;
+  catch {
+    // Preserve the silent sink if the device rejects a fixed sample rate.
+    try { context=new AudioContextType({sinkId:{type:'none'}}); }
+    catch { try { context=new AudioContextType({sampleRate:16000}); }
+      catch { context=new AudioContextType(); } }
   }
+  // A silent sink is optional: the capture graph also has a zero-gain output.
+  if(context.sinkId?.type!=='none' && typeof context.setSinkId==='function') {
+    try { await context.setSinkId({type:'none'}); } catch {}
+  }
+  return context;
 }
 
 export class MyaContinuousConversation {
-  constructor(bridge, {onStatus=()=>{}, onText=()=>{}, onError=()=>{}, onSpeechStart=()=>{}, onSpeechRejected=()=>{}}={}) {
-    Object.assign(this, {bridge,onStatus,onText,onError,onSpeechStart,onSpeechRejected});
+  constructor(bridge, {onStatus=()=>{}, onText=()=>{}, onError=()=>{}, onSpeechStart=()=>{}, onSpeechRejected=()=>{}, onLevel=()=>{}, onCapture=()=>{}}={}) {
+    Object.assign(this, {bridge,onStatus,onText,onError,onSpeechStart,onSpeechRejected,onLevel,onCapture});
     this.state='idle'; this.generation=0; this.gate=new VoiceActivityGate();
     this.queue=[]; this.preRoll=[]; this.turn=null; this.draining=null;
     this.sampleRate=16000; this.sampleCount=0; this.transcripts=[];
-    this.turnSerial=0;
+    this.turnSerial=0; this.lastFrame=0; this.levelAt=0; this.watchdog=null; this.stopping=null;
   }
   status() {
     if (this.state==='idle' || this.state==='requesting') return;
@@ -31,7 +33,7 @@ export class MyaContinuousConversation {
     this.onStatus(this.state);
   }
   async start() {
-    if (this.state!=='idle') return;
+    if (this.state!=='idle' || this.stopping) return;
     const generation=++this.generation;
     this.state='requesting'; this.onStatus(this.state);
     try {
@@ -43,28 +45,53 @@ export class MyaContinuousConversation {
       for (const track of stream.getTracks()) track.onended=()=>{
         if (generation===this.generation) { this.stop(); this.onError(Error('Microphone disconnected')); }
       };
-      const context=await createCaptureAudioContext(); this.context=context;
-      await context.audioWorklet.addModule(new URL('./microphone-worklet.js',import.meta.url));
+      await this.bridge.disarmMicrophone();
       if (generation!==this.generation) return;
+      const context=await createCaptureAudioContext();
+      if (generation!==this.generation) { await context.close(); return; }
+      this.context=context;
       this.sampleRate=context.sampleRate;
       this.source=context.createMediaStreamSource(stream);
-      this.node=new AudioWorkletNode(context,'mya-microphone');
-      this.node.port.onmessage=event=>this.acceptAudio(event.data,generation);
-      // The destination is silent because this context uses sinkId:none.
-      this.source.connect(this.node); this.node.connect(context.destination);
+      this.silentGain=context.createGain(); this.silentGain.gain.value=0;
+      let mode='AudioWorklet';
+      try {
+        await context.audioWorklet.addModule(new URL('./microphone-worklet.js',import.meta.url));
+        if (generation!==this.generation) return;
+        this.node=new AudioWorkletNode(context,'mya-microphone');
+        this.node.port.onmessage=event=>this.acceptAudio(event.data,generation);
+      } catch(error) {
+        if (generation!==this.generation) return;
+        // Compatibility path for Electron installations where a worklet cannot load.
+        mode='PCM compatibility';
+        this.node=context.createScriptProcessor(1024,1,1);
+        this.node.onaudioprocess=event=>this.acceptAudio(event.inputBuffer.getChannelData(0).slice(),generation);
+      }
+      this.source.connect(this.node); this.node.connect(this.silentGain); this.silentGain.connect(context.destination);
       await context.resume();
       if (generation!==this.generation) return;
+      this.lastFrame=Date.now(); this.levelAt=0;
       this.state='listening'; this.status();
+      this.onCapture({mode,rate:context.sampleRate,device:stream.getAudioTracks()[0]?.label||'Default input'});
+      this.watchdog=setInterval(()=>{
+        if(generation!==this.generation)return;
+        if(Date.now()-this.lastFrame>5000) {
+          void this.stop().then(()=>this.onError(Error('Microphone opened but no PCM audio arrived. Check Windows input, device permissions and USB connection.')));
+        }
+      },1000);
     } catch(error) {
       if (generation===this.generation) { await this.stop(); this.onError(error); }
     }
   }
   acceptAudio(samples,generation=this.generation) {
     if (generation!==this.generation || this.state==='idle' || this.state==='requesting') return;
+    if(!(samples instanceof Float32Array)||!samples.length)return;
+    this.lastFrame=Date.now();
     this.sampleCount+=samples.length;
     const now=this.sampleCount/this.sampleRate*1000;
     let energy=0; for (const x of samples) energy+=x*x;
-    const event=this.gate.push(Math.sqrt(energy/samples.length),now);
+    const level=Math.sqrt(energy/samples.length);
+    if(now-this.levelAt>=80) { this.levelAt=now; this.onLevel(level); }
+    const event=this.gate.push(level,now);
     if (!this.turn) {
       this.preRoll.push(samples);
       while (this.preRoll.length>1 && this.preRoll.reduce((n,x)=>n+x.length,0)>this.sampleRate*0.3) this.preRoll.shift();
@@ -101,7 +128,7 @@ export class MyaContinuousConversation {
           }
           const result=await this.bridge.transcribeMicrophone(encodeMonoWav(mono));
           if (generation!==this.generation) return;
-          if(result?.error) throw Error(result.error);
+          if(result?.error && !/could not hear clear speech/i.test(result.error)) throw Error(result.error);
           if(result?.text?.trim()) this.transcripts.push(result.text.trim());
         }
       } catch(error) { if(generation===this.generation) this.onError(error); }
@@ -135,14 +162,22 @@ export class MyaContinuousConversation {
       }).catch(this.onError);
   }
   async stop() {
-    const active=this.state!=='idle'; ++this.generation; this.state='idle';
+    if(this.stopping)return this.stopping;
+    const recognizing=!!this.draining; ++this.generation; this.state='idle';
+    if(this.watchdog!==null)clearInterval(this.watchdog); this.watchdog=null;
     this.gate.reset(); this.turn=null; this.preRoll=[]; this.queue=[]; this.transcripts=[]; this.sampleCount=0; this.draining=null;
-    if(this.node) { this.node.port.onmessage=null; this.node.disconnect(); this.node=null; }
+    if(this.node) {
+      if(this.node.port)this.node.port.onmessage=null;
+      else this.node.onaudioprocess=null;
+      this.node.disconnect(); this.node=null;
+    }
     this.source?.disconnect(); this.source=null;
+    this.silentGain?.disconnect(); this.silentGain=null;
     this.stream?.getTracks().forEach(track=>{track.onended=null;track.stop();}); this.stream=null;
     const context=this.context; this.context=null;
-    this.onStatus('idle');
-    await Promise.allSettled([context?.close(),this.bridge.disarmMicrophone(),active?this.bridge.cancelTranscription?.():null]);
+    this.onLevel(0); this.onCapture(null); this.onStatus('idle');
+    this.stopping=Promise.allSettled([context?.close(),this.bridge.disarmMicrophone(),recognizing?this.bridge.cancelTranscription?.():null]);
+    try { await this.stopping; } finally { this.stopping=null; }
   }
   cancel() { return this.stop(); }
 }
