@@ -22,6 +22,38 @@ function parseScene(raw){
    proposedComment:String(json.proposed_comment||'').slice(0,180)};
  }catch{return {activity:'Screen',summary:text.slice(0,500),event:'none',confidence:0.35,significance:0,proposedComment:''};}
 }
+
+// Direct questions about live screen access are factual, not roleplay.
+// Do not route ordinary troubleshooting or hypothetical screen questions here.
+function screenQuestionKind(input){
+ const q=String(input||'').toLowerCase().replace(/[’]/g,"'").trim();
+ if(/\b(?:can|could|do|are|did)\s+you\s+(?:(?:actually|really|still|currently|now)\s+)*(?:see|view|watch|seeing|watching|look at)\s+(?:my|the|this|our)\s+(?:screen|monitor|display|desktop|game|window)\b/.test(q)||
+    /\byou\s+(?:(?:can|could|do|really|actually|still)\s+)*(?:see|view|watch)\s+(?:my|the|this)\s+(?:screen|monitor|display|desktop|game|window)\b/.test(q))
+  return 'access';
+ if(/\bwhat\s+(?:do|can)\s+you\s+see\b|\bwhat\s+are\s+you\s+(?:seeing|looking at)\b|\bwhat\s+am\s+i\s+(?:looking at|playing|watching|doing)\b|\bwhat(?:'s| is)\s+(?:on|happening on)\s+(?:my|the|this)\s+(?:screen|monitor|display|desktop|game|window)\b|\b(?:describe|read|look at|check|tell me about)\s+(?:my|the|this)\s+(?:screen|monitor|display|desktop|game|window)\b/.test(q))
+  return 'describe';
+ return '';
+}
+function recentScreenObservation(observation,sourceId,now=Date.now()){
+ return !!observation&&!!sourceId&&observation.sourceId===sourceId&&Number.isFinite(observation.at)&&
+  observation.at<=now&&now-observation.at<30000&&typeof observation.summary==='string'&&!!observation.summary.trim();
+}
+function screenReply({kind,watching,sourceId,observation,busy=false,now=Date.now()}){
+ if(!watching||!sourceId)return "I'm not watching your screen right now. Choose a screen in the Screen tab and select Start watching.";
+ if(!recentScreenObservation(observation,sourceId,now))return busy
+  ? "Screen watching is enabled, but I don't have a recent usable image yet. I'm still waiting for visual analysis."
+  : "Screen watching is enabled, but I couldn't get a recent usable description. I can't reliably tell you what's visible yet.";
+ let summary=observation.summary.replace(/\s+/g,' ').trim().slice(0,500);
+ // Avoid speaking a word or sentence cut off by the vision output limit.
+ if(!/[.!?]$/.test(summary)){
+  const last=Math.max(summary.lastIndexOf('. '),summary.lastIndexOf('! '),summary.lastIndexOf('? '));
+  if(last>=30)summary=summary.slice(0,last+1);
+ }
+ if(!/[.!?]$/.test(summary))summary+='.';
+ const lead=kind==='access'?'Yes, I have a recent view of your selected screen. ':'From my latest view: ';
+ return lead+summary+(Number(observation.confidence)<0.5?' Some details may be uncertain.':'');
+}
+
 class MyaVision{
  constructor({dataDir,getEnginePath}){
   this.dir=dataDir;this.getEnginePath=getEnginePath;
@@ -71,4 +103,4 @@ class MyaVision{
  cancelInstall(){this.controller?.abort();}
  dispose(){this.cancelInstall();this.stop();}
 }
-module.exports={MyaVision,files,visionInterval,parseScene};
+module.exports={MyaVision,files,visionInterval,parseScene,screenQuestionKind,recentScreenObservation,screenReply};
