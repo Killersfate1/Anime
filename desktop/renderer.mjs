@@ -15,6 +15,7 @@ const api = window.mya;
 let desktopModeActive = false;
 let desktopSpeechTimer = null;
 let desktopSeat = null;
+let desktopGround = null;
 let seatCameraPending = false;
 let seatRig = null;
 let walking = false;
@@ -242,7 +243,8 @@ function applyDesktopSeat() {
   }
   for (const side of ['left','right']) {
     aimLegBone(seatRig[side+'UpperLeg'],seatRig[side+'LowerLeg'],new THREE.Vector3(side==='left'?0.09:-0.09,-0.05,1));
-    aimLegBone(seatRig[side+'LowerLeg'],seatRig[side+'Foot'],new THREE.Vector3(0,-1,0.08));
+    const swing=desktopSeat.roaming?Math.sin(performance.now()/850+(side==='left'?0:Math.PI))*0.17:0;
+    aimLegBone(seatRig[side+'LowerLeg'],seatRig[side+'Foot'],new THREE.Vector3(0,-1,0.08+swing));
   }
   if (seatCameraPending) {
     seatCameraPending=false;
@@ -549,6 +551,8 @@ function frame(t) {
     // Frame once after spring bones settle; never reinterpret an animated
     // pose as an upside-down import or change the character's orientation.
     moveToRest();
+    if(desktopGround&&!desktopSeat)walkCameraPending=true;
+    if(desktopSeat)seatCameraPending=true;
   }
   const elapsed = clock.getElapsedTime();
   const delta = previousAnimationTime ? Math.min((t - previousAnimationTime) / 1000, 0.05) : 0.016;
@@ -590,7 +594,7 @@ function frame(t) {
   // The fallback maintains coherent idle motion when Kawaii retarget is
   // missing. Do not apply separate GLB bone oscillations on top of it.
   applyDesktopSeat();
-  if (walking && walkCameraPending) alignWalkingFeet();
+  if ((walking||desktopGround) && !desktopSeat && walkCameraPending) alignWalkingFeet();
   activeVRM?.update(delta);
   neuralVoicePlayer.update();
   renderer.render(scene, camera);
@@ -604,7 +608,7 @@ function resize() {
   renderer.setSize(width, height, false);
   if (character && !desktopSeat) moveToRest();
   if (desktopSeat) seatCameraPending=true;
-  if (walking) walkCameraPending=true;
+  if (walking||desktopGround) walkCameraPending=true;
 }
 new ResizeObserver(resize).observe(ui('avatar-stage'));
 resize();
@@ -1486,7 +1490,7 @@ function alignWalkingFeet() {
   const depth=-ground.clone().applyMatrix4(camera.matrixWorldInverse).z;
   const projected=ground.clone().project(camera);
   if (depth>0 && Number.isFinite(projected.y)) {
-    const targetY=-0.96;
+    const targetY=desktopGround ? 1-2*desktopGround.anchor : -0.96;
     const offset=(projected.y-targetY)*depth*Math.tan(THREE.MathUtils.degToRad(camera.fov/2));
     camera.position.addScaledVector(new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion),offset);
     camera.updateMatrixWorld(true);
@@ -1520,7 +1524,7 @@ api.onWalkRequest(async () => {
     if (!await api.startDesktopWalk()) {
       if (controller.layered) void controller.setLocomotion('BaseIdle');
       else controller.play('Idle');
-      toast('Desktop walking could not start.');
+      toast('Taskbar roaming could not start.');
     }
   } catch(error) { toast('Walking: '+error.message); }
   finally { if (generation===walkGeneration) walkPreparing=false; }
@@ -1531,6 +1535,8 @@ api.onWalkState(state => {
       walkBaseYaw=characterYaw;
       walking=true;
       walkCameraPending=true;
+      if(kawaii?.layered && kawaii.baseState!=='Walk')void kawaii.setLocomotion('Walk');
+      else if(!kawaii?.layered && kawaii?.state!=='Walk')kawaii?.play('Walk',0.2);
     }
     applyWalkDirection(state.direction);
   } else {
@@ -1540,6 +1546,7 @@ api.onWalkState(state => {
     walking=false;
     characterYaw=walkBaseYaw;
     if (character) moveToRest();
+    if(desktopGround&&!desktopSeat)walkCameraPending=true;
     if (kawaii?.layered) void kawaii.setLocomotion('BaseIdle');
     if (!kawaii?.play('Idle',0.2)) procedural?.play('Idle');
     nextIdleMoment=performance.now()+10000;
@@ -1548,10 +1555,12 @@ api.onWalkState(state => {
 api.onDesktopError(message => toast('Desktop: ' + message));
 api.onDesktopState(state => {
   const priorSeat=desktopSeat;
+  const priorGround=desktopGround;
   const wasDesktop=desktopModeActive;
   desktopModeActive = state.desktopMode === true;
   if (wasDesktop && !desktopModeActive) { walkGeneration++; walkPreparing=false; }
   desktopSeat=desktopModeActive ? state.seat || null : null;
+  desktopGround=desktopModeActive ? state.ground || null : null;
   if (!desktopSeat && priorSeat) restoreSeatRig();
   seatCameraPending=!!desktopSeat;
   document.body.classList.toggle('desktop-mode', desktopModeActive);
@@ -1560,8 +1569,8 @@ api.onDesktopState(state => {
     clearTimeout(desktopSpeechTimer);
     ui('desktop-speech').classList.add('hidden');
   }
-  if (wasDesktop!==desktopModeActive || priorSeat?.kind!==desktopSeat?.kind || priorSeat?.anchor!==desktopSeat?.anchor) {
-    requestAnimationFrame(() => { resize(); if (character) moveToRest(); seatCameraPending=!!desktopSeat; if(walking)walkCameraPending=true; });
+  if (wasDesktop!==desktopModeActive || priorSeat?.kind!==desktopSeat?.kind || priorSeat?.anchor!==desktopSeat?.anchor || priorGround?.anchor!==desktopGround?.anchor) {
+    requestAnimationFrame(() => { resize(); if (character) moveToRest(); seatCameraPending=!!desktopSeat; if(walking||desktopGround)walkCameraPending=true; });
   }
 });
 ui('desktop-mode').addEventListener('click', async () => {
