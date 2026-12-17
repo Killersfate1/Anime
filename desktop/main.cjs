@@ -293,6 +293,7 @@ function stopDesktopWalk(notify = true) {
   walkTimer = null;
   const wasWalking = !!desktopWalk;
   desktopWalk = null;
+  if(wasWalking&&desktopSeat?.roaming) desktopSeat={...desktopSeat,roaming:false};
   if (wasWalking && notify && window && !window.isDestroyed()) {
     window.webContents.send('mya:walk-state', { walking:false });
     publishDesktopState();
@@ -314,7 +315,9 @@ function startDesktopWalk() {
   function place(pose,x){
     const geometry=taskbarSurface(display,window.getBounds(),pose);
     if(!geometry)return false;
-    window.setBounds({x:Math.round(x),y:geometry.y,width:geometry.width,height:geometry.height});
+    const current=window.getBounds();
+    const next={x:Math.round(x),y:geometry.y,width:geometry.width,height:geometry.height};
+    if(Object.keys(next).some(k=>current[k]!==next[k]))window.setBounds(next);
     const actual=window.getBounds();
     const anchor=Math.max(0,Math.min(1,(geometry.edge-actual.y)/actual.height));
     desktopGround={anchor};
@@ -1261,8 +1264,15 @@ app.whenReady().then(() => {
     else window.webContents.send('mya:walk-request');
   });
   if (!walkShortcutReady) console.warn('Mya walking shortcut unavailable');
-  screen.on('display-metrics-changed', () => stopDesktopWalk());
-  screen.on('display-removed', () => stopDesktopWalk());
+  function recoverDesktopSurface(){
+    if(!desktopGround&&!desktopWalk&&!desktopSeat)return;
+    stopDesktopWalk();desktopGround=null;desktopSeat=null;seatRequest++;
+    if(window&&!window.isDestroyed()&&desktopMode){
+      window.setBounds(fitCompanionBounds(window.getBounds()));publishDesktopState();
+    }
+  }
+  screen.on('display-metrics-changed', recoverDesktopSurface);
+  screen.on('display-removed', recoverDesktopSurface);
   const taskbarSeatReady = globalShortcut.register('CommandOrControl+Shift+F8', () => { void placeDesktopSeat('taskbar'); });
   const windowSeatReady = globalShortcut.register('CommandOrControl+Shift+F9', () => { void placeDesktopSeat('window'); });
   if (!taskbarSeatReady || !windowSeatReady) console.warn('One or more desktop seating shortcuts could not be registered.');
