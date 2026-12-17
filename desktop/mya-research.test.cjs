@@ -125,3 +125,18 @@ test('casual responses have a smaller token budget than technical explanations',
  assert.ok(responseTokenBudget('Hey Mya')<=250);
  assert.ok(responseTokenBudget('Explain how the network works')>=600);
 });
+
+
+test('ordinary girlfriend mode supports confident, natural, non-graphic banter without pressuring the user',()=>{
+ const bold=buildMyaPrompt({mode:'girlfriend',flirtation:1,matureBanter:true,adultMode:false});
+ assert.match(bold,/boldly playful and flirtatious/);
+ assert.match(bold,/witty comebacks/);
+ assert.match(bold,/without pressure/);
+ assert.match(bold,/non-graphic innuendo/);
+ assert.match(bold,/Respect requests to change tone or stop teasing/);
+ assert.match(bold,/factual or educational contexts/);
+ const modest=buildMyaPrompt({mode:'girlfriend',flirtation:0,matureBanter:false});
+ assert.doesNotMatch(modest,/boldly playful and flirtatious/);
+ assert.match(modest,/PG-13/);
+ assert.doesNotMatch(buildMyaPrompt({mode:'productivity',flirtation:1}),/boldly playful and flirtatious/);
+});
