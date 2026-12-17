@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { InitiativeGate } = require('./initiative.cjs');
+const { taskbarSurface, TaskbarRoam } = require('./taskbar-roam.cjs');
 const { MyaCognition } = require('./mya-cognition.cjs');
 const { ChatContext } = require('./chat-context.cjs');
 const { compareFrames } = require('./screen-change.cjs');
@@ -108,6 +109,7 @@ let controlBounds = null;
 let companionBounds = null;
 let desktopSeat = null;
 let desktopWalk = null;
+let desktopGround = null;
 let walkTimer = null;
 let seatRequest = 0;
 let activeAnalysis = null;
@@ -291,51 +293,57 @@ function stopDesktopWalk(notify = true) {
   walkTimer = null;
   const wasWalking = !!desktopWalk;
   desktopWalk = null;
-  if (wasWalking && notify && window && !window.isDestroyed())
+  if (wasWalking && notify && window && !window.isDestroyed()) {
     window.webContents.send('mya:walk-state', { walking:false });
+    publishDesktopState();
+  }
 }
 function startDesktopWalk() {
   if (!window || window.isDestroyed() || desktopWalk) return false;
   const result = setDesktopMode(true);
   if (result.error) return false;
-  desktopSeat = null;
-  seatRequest++;
-  window.setAlwaysOnTop(true, 'floating');
+  const display = screen.getDisplayMatching(window.getBounds());
+  const surface=taskbarSurface(display,window.getBounds());
+  if(!surface)return false;
+  desktopSeat=null; seatRequest++;
+  window.setAlwaysOnTop(true,'pop-up-menu');
   setClickThrough(true);
-  const bounds = window.getBounds();
-  const work = screen.getDisplayMatching(bounds).workArea;
-  const width = Math.min(bounds.width,work.width);
-  const height = Math.min(bounds.height,work.height);
-  const min = work.x, max = work.x + work.width - width;
-  if (max-min < 30) return false;
-  const x = Math.max(min,Math.min(bounds.x,max));
-  window.setBounds({x:Math.round(x),y:work.y+work.height-height,width,height});
-  desktopWalk = { x, min, max, direction:x>=(min+max)/2?-1:1, last:performance.now() };
-  publishDesktopState();
-  window.webContents.send('mya:walk-state',{walking:true,direction:desktopWalk.direction});
-  walkTimer = setInterval(() => {
-    if (!desktopWalk || !window || window.isDestroyed() || !desktopMode || !ignoreMouse) { stopDesktopWalk(); return; }
-    const now=performance.now();
-    const dt=Math.min(0.1,(now-desktopWalk.last)/1000);
-    desktopWalk.last=now;
-    desktopWalk.x += desktopWalk.direction * 70 * dt;
-    if (desktopWalk.x <= desktopWalk.min || desktopWalk.x >= desktopWalk.max) {
-      desktopWalk.x=Math.max(desktopWalk.min,Math.min(desktopWalk.max,desktopWalk.x));
-      desktopWalk.direction=desktopWalk.x===desktopWalk.min?1:-1;
-      window.webContents.send('mya:walk-state',{walking:true,direction:desktopWalk.direction});
+  if(!ignoreMouse)return false;
+  const roam=new TaskbarRoam({...surface,x:window.getBounds().x,now:performance.now()});
+  desktopWalk=roam;
+  function place(pose,x){
+    const geometry=taskbarSurface(display,window.getBounds(),pose);
+    if(!geometry)return false;
+    window.setBounds({x:Math.round(x),y:geometry.y,width:geometry.width,height:geometry.height});
+    const actual=window.getBounds();
+    const anchor=Math.max(0,Math.min(1,(geometry.edge-actual.y)/actual.height));
+    desktopGround={anchor};
+    desktopSeat=pose==='sit'?{kind:'taskbar',anchor,roaming:true}:null;
+    publishDesktopState();return true;
+  }
+  if(!place('walk',roam.x)){stopDesktopWalk();return false;}
+  window.webContents.send('mya:walk-state',{walking:true,direction:roam.direction});
+  walkTimer=setInterval(()=>{
+    if(!desktopWalk||!window||window.isDestroyed()||!desktopMode||!ignoreMouse||window.isMinimized()){stopDesktopWalk();return;}
+    const next=roam.tick(performance.now());
+    if(next.changed){
+      if(!place(next.pose,next.x)){stopDesktopWalk();return;}
+      window.webContents.send('mya:walk-state',{walking:next.pose==='walk',direction:next.direction,pose:next.pose});
+    }else if(next.pose==='walk'){
+      const b=window.getBounds(),x=Math.round(next.x);
+      if(b.x!==x)window.setPosition(x,b.y);
+      if(next.turned)window.webContents.send('mya:walk-state',{walking:true,direction:next.direction});
     }
-    const b=window.getBounds();
-    window.setPosition(Math.round(desktopWalk.x),b.y);
   },33);
   return true;
 }
 function publishDesktopState() {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
-    window.webContents.send('mya:desktop-state', { desktopMode, ignoreMouse, seat: desktopSeat });
-  return { desktopMode, ignoreMouse, seat: desktopSeat };
+    window.webContents.send('mya:desktop-state', { desktopMode, ignoreMouse, seat: desktopSeat, ground: desktopGround, roaming: !!desktopWalk });
+  return { desktopMode, ignoreMouse, seat: desktopSeat, ground: desktopGround, roaming: !!desktopWalk };
 }
 function setClickThrough(value) {
-  if (!value) stopDesktopWalk();
+  if (!value) { stopDesktopWalk(); desktopGround=null; }
   ignoreMouse = Boolean(value) && clickShortcutReady;
   if (window && !window.isDestroyed()) window.setIgnoreMouseEvents(ignoreMouse, { forward: true });
   publishDesktopState();
@@ -369,6 +377,7 @@ function setDesktopMode(enabled) {
     stopDesktopWalk();
     companionBounds = window.getBounds();
     desktopSeat = null;
+    desktopGround = null;
     seatRequest++;
     desktopMode = false;
     window.setAlwaysOnTop(true, 'floating');
@@ -426,6 +435,7 @@ if ([RelayWindowGeometry]::DwmGetWindowAttribute($h,9,[ref]$r,16) -ne 0) {
 }
 async function placeDesktopSeat(kind) {
   stopDesktopWalk();
+  desktopGround=null;
   const request = ++seatRequest;
   if (!window || window.isDestroyed()) return;
   let target = null;
