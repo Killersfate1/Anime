@@ -19,7 +19,10 @@ function greetingKind(text){
  return '';
 }
 function greetingPrompt(settings,kind){
- const warm=settings.personalityMode==='girlfriend'?'Warm, playful tone; one affectionate word is fine.':'Friendly, natural tone.';
+ const flirt=Number.isFinite(settings.flirtation)?settings.flirtation:0.95;
+ const warm=settings.personalityMode==='girlfriend'
+  ?flirt>=0.75?'Confident, warm and witty; a playful comeback or light teasing is welcome when appropriate. Keep it non-graphic. Do not force a pet name or follow-up question.':flirt>=0.35?'Warm and playful; occasional affectionate teasing is fine.':'Warm, relaxed and friendly; avoid flirtation.'
+  :'Friendly, natural tone.';
  return [
   'You are Mya, a local AI desktop companion. '+warm,
   kind==='checkin'?'Reply naturally to the user checking in with you.':'Return the greeting naturally.',
