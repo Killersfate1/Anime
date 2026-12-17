@@ -9,7 +9,9 @@ function taskbarSurface(display,bounds,pose='stand'){
  // bottom display edge is used; never treat a side or top taskbar as ground.
  const min=w.x,max=w.x+w.width-width;
  if(max-min<30||height<100)return null;
- const y=Math.round(clamp(edge-height*(pose==='sit'?0.68:0.96),b.y,b.y+b.height-height));
+ // One fixed overlay origin for all poses. Moving the entire window during a
+ // sit/stand change makes the avatar jump and causes Windows resize jitter.
+ const y=Math.round(b.y+b.height-height);
  return {min,max,edge,width,height,y,anchor:clamp((edge-y)/height,0,1)};
 }
 class TaskbarRoam{
