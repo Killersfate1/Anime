@@ -166,6 +166,19 @@
         <p class="hint" id="neural-voice-status" aria-live="polite">Neural voice not installed.</p>
         <p class="hint">Kokoro stays available for quick, light speech. Qwen VoiceDesign uses your description and the separate local 1.7B model. When the fast GPU runtime is installed, Mya prepares it on launch and plays audio as Qwen generates it. If USB devices disconnect while Qwen speaks, choose Kokoro here to check whether the lighter voice helps. No voice recording is needed. Conversation audio remains on this PC.</p>
       </div>
+      <div class="ai-controls" id="cognitive-system">
+        <strong>Mya's cognitive system</strong>
+        <p class="hint">Local behavioral adaptation, conversational routing, reflection and authorized research. These are software states, not human feelings. Mya never records the screen or microphone without your existing permission.</p>
+        <label class="check"><input id="cognition-enabled" type="checkbox" checked> Adaptive cognition and idle reflection</label>
+        <label class="check"><input id="cognitive-initiative" type="checkbox"> Allow occasional proactive conversation while Mya is focused and idle</label>
+        <label class="check"><input id="background-research" type="checkbox"> Run explicitly queued public research while Mya is open (requires internet research enabled)</label>
+        <p class="hint" id="cognitive-status" aria-live="polite">Local cognition status</p>
+        <div class="controls"><button id="cognitive-reflect">Reflect now</button><button id="cognitive-refresh">Refresh status</button></div>
+        <label>Public research topic <input id="cognitive-topic" maxlength="140" placeholder="e.g. latest Unity release notes"></label>
+        <p class="hint">Only enter public topics. These queries are sent to the selected search provider if both research settings are enabled. Never enter names, addresses or credentials.</p>
+        <div class="controls"><button id="cognitive-add">Queue research</button></div>
+        <div id="cognitive-goals"></div>
+      </div>
       <label class="check"><input id="economy-mode" type="checkbox"> Economy mode (30 second samples)</label>
       <label class="check"><input id="quiet-mode" type="checkbox"> Quiet mode (also stops screen monitoring)</label>
       <div class="controls"><button id="save-settings" class="primary">Save settings</button><button id="change-avatar">Change avatar</button></div>
