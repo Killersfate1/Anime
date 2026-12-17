@@ -27,3 +27,11 @@ test('recovery creates exactly one new conversation and never deletes archives',
  const manager={startConversation:()=>started++};
  assert.equal(openFreshDialogueOnce(manager,db),true);assert.equal(openFreshDialogueOnce(manager,db),false);assert.equal(started,1);
 });
+
+
+test('greeting personality respects flirtation strength and non-romantic modes',()=>{
+ const {greetingPrompt}=require('./dialogue-guard.cjs');
+ assert.match(greetingPrompt({personalityMode:'girlfriend',flirtation:1},'hello'),/Confident, warm and witty/);
+ assert.match(greetingPrompt({personalityMode:'girlfriend',flirtation:0},'hello'),/avoid flirtation/);
+ assert.doesNotMatch(greetingPrompt({personalityMode:'productivity',flirtation:1},'hello'),/playful comeback/);
+});
