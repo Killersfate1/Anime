@@ -877,6 +877,10 @@ async function loadSettings() {
   ui('auto-research').checked = currentSettings.autoResearch !== false;
   ui('memory-suggestions').checked = currentSettings.memorySuggestions !== false;
   ui('episodic-recording').checked = currentSettings.episodicRecording !== false;
+  ui('cognition-enabled').checked = currentSettings.cognitionEnabled !== false;
+  ui('cognitive-initiative').checked = currentSettings.cognitiveInitiative === true;
+  ui('background-research').checked = currentSettings.backgroundResearch === true;
+  void refreshCognition();
   ui('web-provider').value = currentSettings.webProvider || 'wikipedia';
   ui('web-key-status').textContent = currentSettings.webKeyPresent ? 'API key saved locally' : 'No key saved';
   ui('force-procedural').checked = preferProcedural;
@@ -917,6 +921,9 @@ async function saveSettings() {
       autoResearch: ui('auto-research').checked,
       memorySuggestions: ui('memory-suggestions').checked,
       episodicRecording: ui('episodic-recording').checked,
+      cognitionEnabled: ui('cognition-enabled').checked,
+      cognitiveInitiative: ui('cognitive-initiative').checked,
+      backgroundResearch: ui('background-research').checked,
       webApiKey: ui('web-api-key').value.trim(),
       mouthEnabled: ui('mouth-enabled').checked,
       mouthFaceBack: ui('mouth-face-back').checked,
@@ -932,6 +939,49 @@ async function saveSettings() {
     toast('Settings saved.');
   } catch (error) { toast('Settings error: ' + error.message); }
 }
+async function refreshCognition(){
+  try{
+    const state=await api.cognitionStatus();if(!state)return;
+    const stamp=state.lastReflection?new Date(state.lastReflection).toLocaleString():'Not yet';
+    ui('cognitive-status').textContent='Turns: '+state.turns+' · Last route: '+state.lastRoute+' · Focus: '+Math.round(state.focus*100)+'% · Playfulness: '+Math.round(state.playfulness*100)+'% · Energy style: '+Math.round(state.energy*100)+'% · Last reflection: '+stamp;
+    const list=ui('cognitive-goals');list.replaceChildren();
+    for(const g of state.goals){
+      const row=document.createElement('div');row.className='memory-entry';
+      const body=document.createElement('div');body.className='memory-entry-body';
+      const label=document.createElement('span');label.textContent=g.query+' · '+g.status+(g.reason?' · '+g.reason:'');body.append(label);
+      for(const source of g.sources||[]){
+        const result=document.createElement('p');result.className='hint';
+        result.textContent=source.title+' — '+source.snippet+' — '+source.url;body.append(result);
+      }
+      const remove=document.createElement('button');remove.textContent='Remove';
+      remove.addEventListener('click',async()=>{await api.removeResearchGoal(g.id);await refreshCognition();});
+      row.append(body,remove);list.append(row);
+    }
+  }catch(error){ui('cognitive-status').textContent='Cognitive status unavailable: '+error.message;}
+}
+ui('cognitive-add').addEventListener('click',async()=>{
+  try{
+    const result=await api.addResearchGoal(ui('cognitive-topic').value.trim());
+    if(!result.ok){toast(result.error||'Could not queue research');return;}
+    ui('cognitive-topic').value='';await refreshCognition();toast('Public research topic queued. Enable both research settings to run it.');
+  }catch(error){toast(error.message);}
+});
+ui('cognitive-reflect').addEventListener('click',async()=>{
+  try{const r=await api.reflectNow();await refreshCognition();toast(r.ok?'Local reflection complete.':'Reflection requires a completed conversation and idle cognition.');}catch(error){toast(error.message);}
+});
+ui('cognitive-refresh').addEventListener('click',()=>void refreshCognition());
+let cognitivePolling=false;
+setInterval(async()=>{
+  if(cognitivePolling||!currentSettings?.cognitiveInitiative||currentSettings.quietMode||!document.hasFocus()||activeChatRequest||speaking||neuralVoicePlayer.busy||mic.state!=='idle'||observationBusy)return;
+  cognitivePolling=true;
+  try{
+    const notice=await api.cognitiveNotice();
+    if(notice&&!currentSettings.quietMode&&!activeChatRequest&&!speaking&&!neuralVoicePlayer.busy&&mic.state==='idle'&&document.hasFocus()){
+      message(notice);if(currentSettings.voiceEnabled)void say(notice);
+    }
+  }catch(error){console.warn('Cognitive notice:',error.message);}
+  finally{cognitivePolling=false;}
+},30000);
 let editingMemoryId = null;
 function resetMemoryEditor() {
   editingMemoryId = null;

@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { InitiativeGate } = require('./initiative.cjs');
+const { MyaCognition } = require('./mya-cognition.cjs');
 const { ChatContext } = require('./chat-context.cjs');
 const { compareFrames } = require('./screen-change.cjs');
 const { makeMemory, validMemories, relevantMemories } = require('./memory-store.cjs');
@@ -68,6 +69,9 @@ const DEFAULTS = Object.freeze({
   autoResearch: true,
   episodicRecording: true,
   memorySuggestions: true,
+  cognitionEnabled: true,
+  cognitiveInitiative: false,
+  backgroundResearch: false,
   mouthEnabled: false,
   mouthFaceBack: false,
   mouthX: 0,
@@ -117,6 +121,7 @@ let localEngine = null;
 let brainInstaller = null;
 let vision = null, visionMode='balanced', observationEpoch=0, visionHistory=[];
 let memoryRepository = null;
+let cognition = null, cognitionTimer = null;
 let conversationManager = null;
 let memoryRetriever = null;
 let memoryConsolidator = null;
@@ -203,6 +208,9 @@ function currentSettings() {
     autoResearch: raw.autoResearch !== false,
     episodicRecording: raw.episodicRecording !== false,
     memorySuggestions: raw.memorySuggestions !== false,
+    cognitionEnabled: raw.cognitionEnabled !== false,
+    cognitiveInitiative: raw.cognitiveInitiative === true,
+    backgroundResearch: raw.backgroundResearch === true,
     webKeyPresent: !!getSearchKey(),
     mouthEnabled: raw.mouthEnabled === true,
     mouthFaceBack: raw.mouthFaceBack === true,
@@ -773,6 +781,18 @@ function registerIpc() {
   });
   // All durable memories now live in a private per-user SQLite database.
   // Raw conversational facts are candidates until the user confirms them.
+  ipcMain.handle('mya:cognition-status', event=>trusted(event)?cognition.status():null);
+  ipcMain.handle('mya:cognition-add-research', (event,query)=>trusted(event)?cognition.addResearch(query):{ok:false,error:'Unauthorized'});
+  ipcMain.handle('mya:cognition-remove-research', (event,id)=>({ok:trusted(event)&&cognition.removeResearch(id)}));
+  ipcMain.handle('mya:cognition-reflect', event=>{
+    const settings=currentSettings();
+    return {ok:trusted(event)&&settings.cognitionEnabled&&!settings.quietMode&&!chatBusy&&!transcribing&&cognition.reflect({force:true})};
+  });
+  ipcMain.handle('mya:cognition-notice', event=>{
+    if(!trusted(event))return null;
+    const settings=currentSettings();
+    return cognition.takeNotice({enabled:settings.cognitionEnabled,initiative:settings.cognitiveInitiative,quietMode:settings.quietMode,busy:chatBusy||transcribing||!!activeAnalysis||!window?.isFocused()});
+  });
   ipcMain.handle('mya:memory-list', () => readApprovedMemories());
   ipcMain.handle('mya:memory-add', (_event, input) => {
     const record = makeMemory(input, crypto.randomUUID(), new Date().toISOString());
@@ -843,6 +863,7 @@ function registerIpc() {
       pendingCandidates:memoryRepository.facts('pending',10000),
       episodes:memoryRepository.episodes(10000),
       relationship:memoryRepository.relationship(),
+      cognitiveState:cognition.status(),
       conversations:conversations.map(c=>({...c,messages:memoryRepository.messages(c.id,50000)}))
     };
     fs.writeFileSync(result.filePath,JSON.stringify(archive,null,2),{mode:0o600});
@@ -969,6 +990,7 @@ function registerIpc() {
           generate:(messages,params)=>localModel(null,messages,controller.signal,params)});
         if(controller.signal.aborted)return {canceled:true};
         if(!event.sender.isDestroyed())event.sender.send('mya:chat-delta',{requestId,delta:result.text});
+        if(settings.cognitionEnabled) cognition.recordTurn(question);
         conversation.add(question,result.text);
         try{await conversationManager.finish(question,result.text,{candidateExtraction:false,consolidate:false});}
         catch(error){console.warn('Greeting persistence:',error.message);}
@@ -1023,6 +1045,7 @@ function registerIpc() {
         }
       }
       const sources = searchResult?.sources || [];
+      const guidance = settings.cognitionEnabled ? cognition.guidance(question,{mode:settings.personalityMode,quietMode:settings.quietMode}) : null;
       const persona = buildMyaPrompt({
         mode: settings.personalityMode,
         affection: settings.affection,
@@ -1033,7 +1056,7 @@ function registerIpc() {
         memory: context,
         observation: visibleContext,
         research: sources
-      });
+      }) + (guidance ? '\n\n' + guidance.prompt : '');
       // Bound the recent dialogue against the selected GGUF context size.
       // Preserve complete user/assistant pairs and the current user message.
       const contextTokens = localEngine.status().contextSize || 4096;
@@ -1048,7 +1071,7 @@ function registerIpc() {
         ...recent,{role:'user',content:question}];
       const response = await localModel(null, messages, controller.signal,
         {
-          numPredict: responseTokenBudget(question,settings.talkativeness), temperature: 0.66,
+          numPredict: responseTokenBudget(question,settings.talkativeness), temperature: guidance?.route==='deep'?0.42:0.66,
           sampling: {top_p:0.9,top_k:40,repeat_penalty:1.1},
           onDelta: delta => {
             if (!controller.signal.aborted && !event.sender.isDestroyed())
@@ -1057,6 +1080,7 @@ function registerIpc() {
         });
       const answer = cleanText(response, 4500);
       if (answer) {
+        if(settings.cognitionEnabled) cognition.recordTurn(question);
         conversation.add(question,answer);
         try {
           await conversationManager.finish(question,answer,{
@@ -1142,6 +1166,7 @@ app.whenReady().then(() => {
   });
   vision = new MyaVision({dataDir:userFile('vision'),getEnginePath:()=>localEngine.config.enginePath});
   memoryRepository = new MemoryRepository(userFile('relay-memory.sqlite'));
+  cognition = new MyaCognition(memoryRepository);
   // One-time migration of the existing explicitly approved JSON notes.
   // Keep a recoverable legacy copy until the SQLite transaction succeeds.
   if(memoryRepository.meta('legacy_memory_import_v1')!=='done'){
@@ -1181,6 +1206,15 @@ app.whenReady().then(() => {
   configurePermissions();
   registerIpc();
   createWindow();
+  // A local idle worker. No screen, microphone, conversation or memory is sent to the network.
+  cognitionTimer=setInterval(()=>{
+    if(quitting)return;
+    const settings=currentSettings();
+    cognition.tick({enabled:settings.cognitionEnabled,quietMode:settings.quietMode,backgroundResearch:settings.backgroundResearch,webEnabled:settings.webEnabled,
+      busy:chatBusy||transcribing||!!activeAnalysis||!!memoryConsolidator?.inProgress,
+      search:query=>webResearch.search(query,{enabled:settings.webEnabled,provider:settings.webProvider,braveKey:getSearchKey()})
+    }).catch(error=>console.warn('Mya cognitive worker:',error.message));
+  },30000);
   // One launch = one Mya AI. If the bundled/selected engine and GGUF exist,
   // Mya starts her own local brain with no additional app or server command.
   const brainStartup = localEngine.hasRuntime()
@@ -1226,6 +1260,7 @@ app.whenReady().then(() => {
     console.warn('Mya desktop shortcuts unavailable; companion mode disabled for safe recovery.');
 });
 app.on('before-quit', () => {
+  clearInterval(cognitionTimer);
   stopDesktopWalk(false);
   quitting = true;
   micPermissionUntil = 0;
