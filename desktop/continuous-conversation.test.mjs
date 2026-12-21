@@ -122,3 +122,36 @@ test('stop clears playback suppression for the next listening session',async()=>
   mic.state='listening';feed(mic,0.1,400);assert.equal(mic.state,'playback');
   await mic.stop();assert.equal(mic.playbackBlocked,false);assert.equal(mic.playbackHoldUntil,0);
 });
+
+test('neural speech scores ignore loud non-speech, preserve soft speech and across a natural pause',async()=>{
+  const wavs=[],texts=[],resets=[],starts=[],detectors=[];
+  let probability=0;
+  const mic=new MyaContinuousConversation({
+    scoreAiriVad:async(samples,reset)=>{resets.push(reset);return {score:probability};},
+    transcribeMicrophone:async wav=>{wavs.push(wav);return {text:'a whole sentence'};},disarmMicrophone(){}
+  },{useAiriVad:()=>true,getSilenceMs:()=>720,onDetector:s=>detectors.push(s.mode),onSpeechStart:()=>starts.push(true),onText:t=>texts.push(t)});
+  mic.state='listening';mic.configureDetector(16000);
+  const feedNeural=async(level,score,count)=>{
+    probability=score;
+    for(let i=0;i<count;i++){mic.acceptAudio(new Float32Array(512).fill(level));await tick();}
+  };
+  await feedNeural(.2,.05,40);
+  assert.equal(starts.length,0);assert.equal(wavs.length,0);
+  await feedNeural(.004,.93,8);
+  await feedNeural(0,.05,18);assert.equal(wavs.length,0);
+  await feedNeural(.005,.65,6);
+  await feedNeural(0,.02,23);
+  await tick();
+  assert.deepEqual(detectors,['AIRI Silero']);assert.equal(starts.length,1);
+  assert.deepEqual(texts,['a whole sentence']);assert.equal(wavs.length,1);
+  assert.equal(resets[0],true);assert.ok(resets.slice(1).every(v=>!v));
+  await mic.stop();
+});
+test('verified own-playback echo resumes speech instead of issuing a new message',async()=>{
+  const events=[];let playback='It is a beautiful day today David',attempts=0;
+  const mic=new MyaContinuousConversation({transcribeMicrophone:async()=>({text:++attempts===1?'It is a beautiful day today':'Wait, please stop'}),disarmMicrophone(){}},
+    {getPlaybackText:()=>playback,onSpeechStart:()=>events.push('pause'),onSpeechRejected:()=>events.push('resume'),onText:t=>events.push(t)});
+  mic.state='listening';feed(mic,.1,400);feed(mic,0,800);await tick();
+  playback='';feed(mic,.1,400);feed(mic,0,800);await tick();
+  assert.deepEqual(events,['pause','resume','pause','Wait, please stop']);await mic.stop();
+});

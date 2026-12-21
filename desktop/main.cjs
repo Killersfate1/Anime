@@ -27,6 +27,8 @@ const { LocalEmbeddingProvider } = require('./relay-core/local-embedding-provide
 const { MyaNeuralVoice } = require('./neural-voice.cjs');
 const { MyaQwenVoice, DEFAULT_DESCRIPTION } = require('./qwen-voice.cjs');
 const { MyaLocalListening } = require('./local-listening.cjs');
+const { MyaAiriVad } = require('./airi-vad.cjs');
+const { spokenReplyPolicy } = require('./voice-reply-policy.cjs');
 const { MyaWebResearch, explicitResearchQuery, shouldConsiderAutoresearch, cleanSearchQuery } = require('./web-research.cjs');
 const canonicalAvatar = require('./avatar-manifest.json');
 
@@ -61,6 +63,7 @@ const DEFAULTS = Object.freeze({
   economyMode: false,
   naturalEyeMovement: true,
   airiLipSync: true,
+  voicePauseMs: 720,
   quietMode: false,
   personalityMode: 'girlfriend',
   affection: 0.95,
@@ -133,6 +136,8 @@ let embeddingProvider = null;
 let neuralVoice = null;
 let qwenVoice = null;
 let localListening = null;
+let airiVad = null;
+let speechDetectorQuietMode = false;
 let activeChat = null;
 const webResearch = new MyaWebResearch();
 let lastApprovedSourceURLs = new Set();
@@ -203,6 +208,7 @@ function currentSettings() {
     economyMode: raw.economyMode === true,
     naturalEyeMovement: raw.naturalEyeMovement !== false,
     airiLipSync: raw.airiLipSync !== false,
+    voicePauseMs: [450,720,1150].includes(raw.voicePauseMs)?raw.voicePauseMs:720,
     quietMode: raw.quietMode === true,
     personalityMode: ['girlfriend','best_friend','gaming_partner','productivity','friendly'].includes(raw.personalityMode) ? raw.personalityMode : DEFAULTS.personalityMode,
     affection: Number.isFinite(originalAffection) ? Math.min(1,Math.max(0,originalAffection)) : DEFAULTS.affection,
@@ -693,6 +699,20 @@ function registerIpc() {
       return {ready:false,error:'Unauthorized listening installation request'};
     return localListening.init({allowDownload:true});
   });
+  ipcMain.handle('mya:airi-vad-status', () => airiVad.status());
+  ipcMain.handle('mya:airi-vad-load', async event => {
+    if(!window||event.sender.id!==window.webContents.id)return {ready:false,error:'Unauthorized speech detector request'};
+    return airiVad.init({allowDownload:false});
+  });
+  ipcMain.handle('mya:airi-vad-install', async event => {
+    if(!window||event.sender.id!==window.webContents.id)return {ready:false,error:'Unauthorized speech detector installation'};
+    return airiVad.init({allowDownload:true});
+  });
+  ipcMain.handle('mya:airi-vad-score', async (event,samples,reset) => {
+    if(!window||event.sender.id!==window.webContents.id)return {error:'Unauthorized speech detector request'};
+    if(speechDetectorQuietMode)return {error:'Quiet mode is enabled'};
+    try{return {score:await airiVad.score(samples,reset===true)};}catch(error){return {error:String(error.message||error)};}
+  });
   ipcMain.handle('mya:voice-transcribe', async (event, raw) => {
     if (!window || event.sender.id !== window.webContents.id) return { error: 'Unauthorized microphone request' };
     if (transcribing) return { error: 'Transcription is already in progress' };
@@ -815,6 +835,7 @@ function registerIpc() {
     writeJsonAtomic('settings.json', { ...old, ...allowed });
     const next = currentSettings();
     writeJsonAtomic('settings.json', next);
+    speechDetectorQuietMode=next.quietMode;
     if (next.quietMode) stopObservation();
     return next;
   });
@@ -1085,6 +1106,8 @@ function registerIpc() {
       }
       const sources = searchResult?.sources || [];
       const guidance = settings.cognitionEnabled ? cognition.guidance(question,{mode:settings.personalityMode,quietMode:settings.quietMode}) : null;
+      const standardBudget=responseTokenBudget(question,settings.talkativeness);
+      const spoken=localOnly===true?spokenReplyPolicy(question,standardBudget,settings.talkativeness):null;
       const persona = buildMyaPrompt({
         mode: settings.personalityMode,
         affection: settings.affection,
@@ -1095,7 +1118,7 @@ function registerIpc() {
         memory: context,
         observation: visibleContext,
         research: sources
-      }) + (guidance ? '\n\n' + guidance.prompt : '');
+      }) + (guidance ? '\n\n' + guidance.prompt : '') + (spoken?'\n\n'+spoken.prompt:'');
       // Bound the recent dialogue against the selected GGUF context size.
       // Preserve complete user/assistant pairs and the current user message.
       const contextTokens = localEngine.status().contextSize || 4096;
@@ -1110,13 +1133,14 @@ function registerIpc() {
         ...recent,{role:'user',content:question}];
       const response = await localModel(null, messages, controller.signal,
         {
-          numPredict: responseTokenBudget(question,settings.talkativeness), temperature: guidance?.route==='deep'?0.42:0.66,
+          numPredict: spoken?.budget??standardBudget, temperature: guidance?.route==='deep'?0.42:0.66,
           sampling: {top_p:0.9,top_k:40,repeat_penalty:1.1},
           onDelta: delta => {
             if (!controller.signal.aborted && !event.sender.isDestroyed())
               event.sender.send('mya:chat-delta', { requestId, delta });
           }
         });
+      if(controller.signal.aborted)return {canceled:true};
       const answer = cleanText(response, 4500);
       if (answer) {
         if(settings.cognitionEnabled) cognition.recordTurn(question);
@@ -1240,6 +1264,8 @@ app.whenReady().then(() => {
   // and recognizer; other ONNX work stays in isolated processes on demand.
   // SQLite FTS5 memory retrieval remains available without embeddings.
   localListening = new MyaLocalListening({dataDir:userFile('listening')});
+  speechDetectorQuietMode=currentSettings().quietMode;
+  airiVad = new MyaAiriVad({dataDir:userFile('airi-vad')});
   neuralVoice = new MyaNeuralVoice({ dataDir:userFile('voice') });
   qwenVoice = new MyaQwenVoice({ dataDir:path.join(userFile('voice'),'qwen') });
   configurePermissions();
@@ -1318,6 +1344,7 @@ app.on('before-quit', () => {
   neuralVoice?.stop();
   qwenVoice?.stop();
   localListening?.close();
+  airiVad?.close();
   embeddingProvider?.close();
   memoryRepository?.close();
   stopObservation();

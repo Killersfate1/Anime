@@ -29,7 +29,13 @@ let walkPreparing = false;
 let walkDirection = 1;
 let walkBaseYaw = 0;
 let walkCameraPending = false;
+let airiVadReady=false;
 const mic = new MyaContinuousConversation(api, {
+  useAiriVad:()=>airiVadReady,
+  getSilenceMs:()=>currentSettings.voicePauseMs??720,
+  getPlaybackText:()=>!ui('mic-barge-in').checked?'':neuralVoicePlayer.audio&&!neuralVoicePlayer.audio.paused
+    ?neuralVoicePlayer.spokenText||'':speechSession.active?speechSession.utterance?.text||'':'',
+  onDetector:info=>{ui('mic-detector').textContent=info.mode+(info.reason?' · '+info.reason:'');},
   isPlaybackActive: () => !ui('mic-barge-in').checked && (neuralVoicePlayer.busy || speaking || speechSession.active),
   onLevel: level => {
     const db=20*Math.log10(Math.max(0.0001,level));
@@ -37,6 +43,7 @@ const mic = new MyaContinuousConversation(api, {
   },
   onCapture: capture => {
     ui('mic-device').textContent=capture?capture.device+' · '+capture.rate+' Hz · '+capture.mode:'No active microphone';
+    if(!capture)ui('mic-detector').textContent='Speech detector idle';
   },
   onStatus: (status) => {
     const labels = {
@@ -68,6 +75,7 @@ const mic = new MyaContinuousConversation(api, {
     }
   },
   onText: async (transcript, stillCurrent = () => true) => {
+    if(!stillCurrent())return;
     ui('mic-status').textContent = 'Heard: ' + transcript.slice(0, 110) + ' · sending to Mya…';
     await interruptMya();
     if (!stillCurrent()) return;
@@ -683,7 +691,9 @@ new ResizeObserver(resize).observe(ui('avatar-stage'));
 resize();
 requestAnimationFrame(frame);
 
+let saySerial=0;
 async function say(text) {
+  const serial=++saySerial;
   if (desktopModeActive && typeof text === 'string' && text.trim()) {
     const bubble = ui('desktop-speech');
     bubble.textContent = text.length > 240 ? text.slice(0, 237) + '…' : text;
@@ -697,14 +707,17 @@ async function say(text) {
   if (currentSettings.voiceMode !== 'system') {
     try {
       let status = await api.neuralVoiceStatus();
+      if(serial!==saySerial||currentSettings.quietMode||!currentSettings.voiceEnabled)return;
       if (!status.ready && status.installed) {
         ui('neural-voice-status').textContent = 'Loading installed neural voice offline…';
         status = await api.loadNeuralVoice();
       }
+      if(serial!==saySerial||currentSettings.quietMode||!currentSettings.voiceEnabled)return;
       if (status.ready) {
         neuralVoicePlayer.spokenText = text;
         neuralVoicePlayer.useStreamingSynthesis=currentSettings.voiceMode==='qwen';
         void neuralVoicePlayer.speak(text);
+        if(mic.turn||mic.state==='transcribing')neuralVoicePlayer.pauseForInput();
         return;
       }
       if (status.error || status.lastError)
@@ -712,13 +725,14 @@ async function say(text) {
     } catch (error) {
       ui('neural-voice-status').textContent = 'Voice error: ' + (error?.message || error);
     }
+    if(serial!==saySerial||currentSettings.quietMode||!currentSettings.voiceEnabled)return;
     toast('Using Windows speech fallback; check voice status in Settings.');
   }
   if (!speechSession.speak(text, { enabled:true })) {
     speaking = false;
     face?.setTalking(false);
     playMyaGesture('Idle');
-  }
+  }else if(mic.turn||mic.state==='transcribing')speechSession.pauseForInput();
 }
 function showResearch(result) {
   const holder = ui('research-output');
@@ -781,6 +795,7 @@ async function beginStreamingVoice(request) {
     if (request.cancelled) return false;
     neuralVoicePlayer.useStreamingSynthesis=currentSettings.voiceMode==='qwen';
     neuralVoicePlayer.beginStream();
+    if(mic.turn||mic.state==='transcribing')neuralVoicePlayer.pauseForInput();
     // The synthesis IPC loads its model if needed. Start the language model now
     // so its first words and voice warmup can happen at the same time.
     if (!status.ready) void api.loadNeuralVoice().catch(error => {
@@ -790,12 +805,14 @@ async function beginStreamingVoice(request) {
   } catch { return false; }
 }
 async function interruptMya() {
+  ++saySerial;
   neuralVoicePlayer.cancel();
   speechSession.cancel();
-  if (activeChatRequest) {
-    activeChatRequest.cancelled = true;
+  const request=activeChatRequest;
+  if (request) {
+    request.cancelled = true;
     api.cancelLocalChat();
-    await activeChatRequest.done.catch(() => {});
+    await request.done.catch(() => {});
   }
   playMyaGesture('Idle');
   ui('stop-answer').disabled = !activeChatRequest;
@@ -805,8 +822,9 @@ async function sendMessage(textOverride = null, localOnly = false) {
   const input = ui('chat-input');
   const text = typeof textOverride === 'string' ? textOverride.trim() : input.value.trim();
   if (!text) return;
+  ++saySerial;
   const requestId = 'mya-' + ++chatSerial;
-  input.value = '';
+  if(typeof textOverride!=='string')input.value = '';
   message(text, 'user');
   showResearch(null);
   const bubble = message('…');
@@ -826,6 +844,7 @@ async function sendMessage(textOverride = null, localOnly = false) {
       bubble.textContent = bubble.textContent === '…' ? 'Response stopped.' :
         bubble.textContent + ' (stopped)';
     } else if (result.error) {
+      neuralVoicePlayer.cancel();
       toast(result.error);
       bubble.textContent = result.error;
       if (result.error.includes('brain') || result.error.includes('model')) {
@@ -843,6 +862,7 @@ async function sendMessage(textOverride = null, localOnly = false) {
       updateMemories().catch(()=>{});
     }
   } catch(error) {
+    neuralVoicePlayer.cancel();
     bubble.textContent = 'Mya AI error: ' + error.message;
     toast(error.message);
   } finally {
@@ -942,6 +962,7 @@ async function loadSettings() {
   ui('economy-mode').checked = currentSettings.economyMode;
   ui('natural-eye-movement').checked = currentSettings.naturalEyeMovement !== false;
   ui('airi-lip-sync').checked = currentSettings.airiLipSync !== false;
+  ui('voice-pause-ms').value=String(currentSettings.voicePauseMs??720);
   neuralVoicePlayer.setLipSyncEnabled(currentSettings.airiLipSync !== false && !!face?.supportsAiriLipSync());
   ui('quiet-mode').checked = currentSettings.quietMode;
   ui('personality-mode').value = currentSettings.personalityMode || 'girlfriend';
@@ -988,6 +1009,7 @@ async function saveSettings() {
       economyMode: ui('economy-mode').checked,
       naturalEyeMovement: ui('natural-eye-movement').checked,
       airiLipSync: ui('airi-lip-sync').checked,
+      voicePauseMs: Number(ui('voice-pause-ms').value),
       quietMode: ui('quiet-mode').checked,
       personalityMode: ui('personality-mode').value,
       affection: Number(ui('affection').value),
@@ -1219,6 +1241,14 @@ ui('mic-toggle').addEventListener('click', async () => {
       toast(detail);
       return;
     }
+    // Load only an already-installed VAD model. A cold or failed load cannot
+    // make microphone capture wait indefinitely; the next session can use it.
+    const vadState=await api.airiVadStatus().catch(()=>null);
+    airiVadReady=!!vadState?.ready;
+    if(!airiVadReady&&vadState?.installed){
+      const loading=api.loadAiriVad().then(result=>{airiVadReady=!!result?.ready;return result;}).catch(()=>null);
+      await Promise.race([loading,new Promise(resolve=>setTimeout(resolve,2000))]);
+    }
     await mic.start();
   } catch (error) {
     const detail = 'Microphone startup failed: ' + (error?.message || String(error));
@@ -1327,7 +1357,24 @@ async function refreshNeuralVoice() {
   }
   catch(error) { ui('neural-voice-status').textContent = 'Voice status error: ' + error.message; }
 }
+async function refreshAiriVadStatus() {
+  try{
+    const state=await api.airiVadStatus();airiVadReady=!!state.ready;
+    ui('airi-vad-status').textContent=state.ready?'Ready · speech-based detection':state.loading?'Loading locally…':state.error?'Detector: '+state.error:state.installed?'Installed · loads when you listen':'Not installed · optional';
+    ui('install-airi-vad').disabled=!!(state.ready||state.loading);
+  }catch(error){ui('airi-vad-status').textContent='Detector unavailable · '+error.message;}
+}
+ui('install-airi-vad').addEventListener('click',async()=>{
+  if(!confirm('Install the MIT-licensed AIRI Silero speech detector? The one-time download is about 2.2 MB. Microphone analysis stays on this PC.'))return;
+  ui('install-airi-vad').disabled=true;ui('airi-vad-status').textContent='Installing local speech detection…';
+  try{
+    const state=await api.installAiriVad();airiVadReady=!!state.ready;
+    toast(state.ready?'AIRI speech detection is ready; start a new listening session.':state.error||'Speech detection setup could not finish');
+  }catch(error){toast('Speech detection setup: '+error.message);}
+  await refreshAiriVadStatus();
+});
 async function refreshListeningStatus() {
+  void refreshAiriVadStatus();
   try {
     const state=await api.listeningStatus();
     ui('listening-status').textContent=state.ready?'Ready · local-only listening':

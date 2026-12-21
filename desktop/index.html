@@ -55,6 +55,7 @@
       <div class="controls">
         <meter id="mic-level" min="0" max="100" value="0" aria-label="Live microphone signal"></meter>
         <span class="hint" id="mic-device">No active microphone</span>
+        <span class="hint" id="mic-detector" aria-live="polite">Speech detector idle</span>
       </div>
       <label class="check"><input id="mic-barge-in" type="checkbox"> Interrupt Mya by speaking (headphones recommended)</label>
       <div id="research-output" class="research-output hidden" aria-live="polite"></div>
@@ -129,6 +130,9 @@
         <strong>Let Mya hear you</strong>
         <p class="hint">Mya can recognize your voice locally with Whisper Tiny English. Install once with permission, then click Listen for a continuous local conversation. The microphone stays on only while Listen is active; Stop instantly releases it. Audio is transcribed on this computer and is never sent to a speech service.</p>
         <div class="controls"><button id="install-listening">Install local listening</button><span id="listening-status" class="hint">Not installed</span></div>
+        <div class="controls"><button id="install-airi-vad">Install AIRI speech detection</button><span id="airi-vad-status" class="hint">Not installed</span></div>
+        <p class="hint">The optional Silero model detects spoken words in noise using about a 2.2 MB local download. If unavailable, microphone volume detection still works.</p>
+        <label>Wait before replying<select id="voice-pause-ms"><option value="450">Quick</option><option value="720" selected>Natural</option><option value="1150">Patient</option></select></label>
       </div>
       <div class="ai-controls" id="mya-neural-voice">
         <strong>Mya's beautiful voice</strong>

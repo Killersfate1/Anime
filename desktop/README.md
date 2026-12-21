@@ -11,7 +11,19 @@ Relay now uses a JavaScript adaptation of Project AIRI's MIT-licensed VRM blinki
 - AIRI's calibrated wLipSync profile and shared vowel weighting drive the five native VRM vowel expressions during Qwen or Kokoro neural speech. The local worklet receives a separate analysis-only branch of the existing playback audio. It does not open a new audio output or microphone, and never blocks or replaces speech playback.
 - Settings → Face & speech calibration → AIRI audio-driven lip sync controls the optional analysis. It is enabled by default for compatible VRM faces. Unsupported meshes, system speech, or worklet errors fall back to existing waveform or word-boundary mouth movement.
 
-No AIRI account, avatar asset or cloud API is required. The newly pinned `wlipsync@1.3.1` package is installed with `npm install` or `npm ci`; its integrity was taken from the corresponding AIRI lockfile. [wLipSync license](third-party/wlipsync-LICENSE.txt). This is a targeted source integration preserving Relay's local speech, AI and memory. AIRI's full voice-activity pipeline and game integrations remain separate. Local Windows worklet/audio and avatar acceptance testing are still needed.
+No AIRI account, avatar asset or cloud API is required. The newly pinned `wlipsync@1.3.1` package is installed with `npm install` or `npm ci`; its integrity was taken from the corresponding AIRI lockfile. [wLipSync license](third-party/wlipsync-LICENSE.txt). This is a targeted source integration preserving Relay's local speech, AI and memory. AIRI's voice-activity rules and local Silero speech detection are also adapted below. AIRI's game integrations remain separate. Local Windows worklet/audio and avatar acceptance testing are still needed.
+
+## Project AIRI integration — voice conversation
+
+Relay retains its own local brain, persistent memory, Whisper transcription, Qwen VoiceDesign, Kokoro and Windows speech. This update adapts AIRI's [speech-turn rules](https://github.com/moeru-ai/airi/blob/a3f112a2990fb16828fb1c333023d026e995e61e/packages/core-agent/src/voice/policy/rules.ts) and Silero voice activity worker into the existing renderer/Electron pipeline.
+
+- Settings → Let Mya hear you → **Install AIRI speech detection** explicitly downloads the MIT-licensed [Silero model](https://huggingface.co/onnx-community/silero-vad) (2.24 MB), verifies its SHA-256, and tests one local inference. The CPU-only isolated model process runs stateful 32 ms speech-probability windows at 16 kHz. Recognition still uses Whisper. See [Silero license](third-party/silero-vad-LICENSE.txt).
+- Set **Wait before replying** to Quick (450 ms), Natural (720 ms, default), or Patient (1.15 s). Longer pauses reduce premature replies at the expense of a slightly later response. Pre-roll preserves the beginning of speech and onset/continuation rules ignore brief noise.
+- The microphone panel shows the current detector. If the model is not installed, fails, or falls behind, ordinary volume-based detection remains available. Start a new listening session after installing or recovering the detector.
+- In stable playback mode the microphone stays on but ignores Mya's output. Optional voice interruption mode can pause her while you speak. Confirmed speech replaces a pending reply; rejected noise or a long verbatim playback echo resumes it. Headphones remain recommended for interruption mode, because acoustic echo rejection depends on the playback device and microphone.
+- Voice turns use natural spoken phrasing and shorter ordinary replies, while detailed questions retain the ordinary model token budget. Existing chat memories and selected voice are preserved. No external voice or AI service is required after installation.
+
+The source and deterministic speech-turn tests are separate from a live Windows microphone, actual Silero inference, and audible Qwen/Whisper acceptance test. A larger pause setting can increase response latency, and the actual response speed also depends on the local language model and selected voice.
 
 ## Qwen VoiceDesign (local voice option)
 
