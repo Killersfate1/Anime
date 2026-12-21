@@ -1,5 +1,6 @@
 import { encodeMonoWav } from './pcm-wav.mjs';
 import { VoiceActivityGate } from './speech-detection.mjs';
+import { AiriPcmWindows, AiriSpeechGate, AiriVadQueue, isPlaybackEcho, pcmRms } from './airi-speech-activity.mjs';
 
 export async function createCaptureAudioContext(AudioContextType=globalThis.AudioContext) {
   // The worklet needs a render clock but microphone analysis must not open
@@ -20,11 +21,12 @@ export async function createCaptureAudioContext(AudioContextType=globalThis.Audi
 }
 
 export class MyaContinuousConversation {
-  constructor(bridge, {onStatus=()=>{}, onText=()=>{}, onError=()=>{}, onSpeechStart=()=>{}, onSpeechRejected=()=>{}, onLevel=()=>{}, onCapture=()=>{}, isPlaybackActive=()=>false}={}) {
-    Object.assign(this, {bridge,onStatus,onText,onError,onSpeechStart,onSpeechRejected,onLevel,onCapture,isPlaybackActive});
+  constructor(bridge, {onStatus=()=>{}, onText=()=>{}, onError=()=>{}, onSpeechStart=()=>{}, onSpeechRejected=()=>{}, onLevel=()=>{}, onCapture=()=>{}, onDetector=()=>{}, isPlaybackActive=()=>false, getPlaybackText=()=>'', getSilenceMs=()=>420, useAiriVad=()=>false}={}) {
+    Object.assign(this, {bridge,onStatus,onText,onError,onSpeechStart,onSpeechRejected,onLevel,onCapture,onDetector,isPlaybackActive,getPlaybackText,getSilenceMs,useAiriVad});
     this.state='idle'; this.generation=0; this.gate=new VoiceActivityGate();
     this.queue=[]; this.preRoll=[]; this.turn=null; this.draining=null;
-    this.sampleRate=16000; this.sampleCount=0; this.transcripts=[];
+    this.sampleRate=16000; this.captureRate=16000; this.captureCount=0; this.sampleCount=0; this.transcripts=[];
+    this.windowizer=null;this.vadQueue=null;this.airiGate=null;this.recentPlayback='';this.recentPlaybackUntil=0;
     this.turnSerial=0; this.lastFrame=0; this.levelAt=0; this.watchdog=null; this.stopping=null;
     this.playbackBlocked=false; this.playbackHoldUntil=0;
   }
@@ -51,7 +53,7 @@ export class MyaContinuousConversation {
       const context=await createCaptureAudioContext();
       if (generation!==this.generation) { await context.close(); return; }
       this.context=context;
-      this.sampleRate=context.sampleRate;
+      this.configureDetector(context.sampleRate,generation);
       this.source=context.createMediaStreamSource(stream);
       this.silentGain=context.createGain(); this.silentGain.gain.value=0;
       let mode='AudioWorklet';
@@ -72,7 +74,7 @@ export class MyaContinuousConversation {
       if (generation!==this.generation) return;
       this.lastFrame=Date.now(); this.levelAt=0;
       this.state='listening'; this.status();
-      this.onCapture({mode,rate:context.sampleRate,device:stream.getAudioTracks()[0]?.label||'Default input'});
+      this.onCapture({mode,rate:context.sampleRate,detector:this.vadQueue?(this.vadQueue.fallback?'volume fallback':'AIRI Silero'):'volume',device:stream.getAudioTracks()[0]?.label||'Default input'});
       this.watchdog=setInterval(()=>{
         if(generation!==this.generation)return;
         if(Date.now()-this.lastFrame>5000) {
@@ -83,34 +85,75 @@ export class MyaContinuousConversation {
       if (generation===this.generation) { await this.stop(); this.onError(error); }
     }
   }
+  configureDetector(rate,generation=this.generation) {
+    this.vadQueue?.close();this.vadQueue=null;this.windowizer=null;this.airiGate=null;
+    this.captureRate=rate;this.sampleRate=rate;
+    if(this.useAiriVad()&&typeof this.bridge.scoreAiriVad==='function'){
+      try{
+        this.windowizer=new AiriPcmWindows(rate);
+        this.sampleRate=16000;
+        this.airiGate=new AiriSpeechGate({silenceMs:this.getSilenceMs()});
+        this.vadQueue=new AiriVadQueue({
+          score:async(samples,reset)=>{
+            const result=await this.bridge.scoreAiriVad(samples,reset);
+            if(result?.error)throw Error(result.error);
+            return result?.score;
+          },
+          onFrame:(frame,score)=>this.acceptFrame(frame.samples,generation,score,frame),
+          onFallback:reason=>this.onDetector({mode:'volume fallback',reason})
+        });
+        this.onDetector({mode:'AIRI Silero'});
+      }catch(error){
+        this.sampleRate=rate;this.windowizer=null;this.airiGate=null;
+        this.onDetector({mode:'volume fallback',reason:error.message});
+      }
+    }else this.onDetector({mode:'volume'});
+  }
   acceptAudio(samples,generation=this.generation) {
     if (generation!==this.generation || this.state==='idle' || this.state==='requesting') return;
     if(!(samples instanceof Float32Array)||!samples.length)return;
     this.lastFrame=Date.now();
+    this.captureCount+=samples.length;
+    const captureTime=this.captureCount/this.captureRate*1000;
+    const level=pcmRms(samples);
+    if(captureTime-this.levelAt>=80) { this.levelAt=captureTime; this.onLevel(level); }
+    const metadata={blocked:!!this.isPlaybackActive(),playback:this.getPlaybackText()};
+    if(this.vadQueue&&this.windowizer){
+      const queue=this.vadQueue;
+      for(const frame of this.windowizer.push(samples,metadata))queue.push(frame);
+      return;
+    }
+    this.acceptFrame(samples,generation,null,metadata);
+  }
+  acceptFrame(samples,generation,score,{blocked:playbackActive=false,playback=''}={}){
+    if(generation!==this.generation||this.state==='idle'||this.state==='requesting')return;
     this.sampleCount+=samples.length;
     const now=this.sampleCount/this.sampleRate*1000;
-    let energy=0; for (const x of samples) energy+=x*x;
-    const level=Math.sqrt(energy/samples.length);
-    if(now-this.levelAt>=80) { this.levelAt=now; this.onLevel(level); }
+    const level=pcmRms(samples);
+    if(playback){this.recentPlayback=playback;this.recentPlaybackUntil=now+400;}
+    else if(now>this.recentPlaybackUntil)this.recentPlayback='';
     // Do not mistake speaker leakage for a user interrupt. Keep the
     // capture graph open and the meter live, but discard audio during
     // playback (including streaming gaps) and a short acoustic tail.
     // A user may explicitly opt into voice barge-in in the renderer.
-    if(this.isPlaybackActive())this.playbackHoldUntil=now+350;
+    if(playbackActive)this.playbackHoldUntil=now+350;
     const blocked=now<this.playbackHoldUntil && !this.turn;
     if(blocked) {
-      this.gate.reset(); this.preRoll=[];
+      this.gate.reset();this.airiGate?.reset();this.preRoll=[];
       if(!this.playbackBlocked){this.playbackBlocked=true;this.status();}
       return;
     }
     if(this.playbackBlocked){this.playbackBlocked=false;this.status();}
-    const event=this.gate.push(level,now);
+    const gate=this.airiGate||this.gate;
+    if(this.airiGate)this.airiGate.silenceMs=this.getSilenceMs();
+    else this.gate.endMs=this.getSilenceMs();
+    const event=this.airiGate ? gate.push(score,samples.length/this.sampleRate*1000) : gate.push(level,now);
     if (!this.turn) {
       this.preRoll.push(samples);
-      while (this.preRoll.length>1 && this.preRoll.reduce((n,x)=>n+x.length,0)>this.sampleRate*0.3) this.preRoll.shift();
+      while (this.preRoll.length>1 && this.preRoll.reduce((n,x)=>n+x.length,0)>this.sampleRate*(this.airiGate ? .36 : .3)) this.preRoll.shift();
       if (event==='start') {
         this.turnSerial++;
-        this.turn={frames:this.preRoll, length:this.preRoll.reduce((n,x)=>n+x.length,0)};
+        this.turn={frames:this.preRoll,length:this.preRoll.reduce((n,x)=>n+x.length,0),playbackText:this.recentPlayback};
         this.preRoll=[];
         Promise.resolve(this.onSpeechStart()).catch(this.onError);
         this.status();
@@ -118,7 +161,7 @@ export class MyaContinuousConversation {
     } else { this.turn.frames.push(samples); this.turn.length+=samples.length; }
     if (event==='discard') { this.turn=null; this.status(); if(!this.deliverTranscripts())this.resumeIfQuiet(); }
     else if (this.turn && (event==='end' || this.turn.length>=this.sampleRate*14)) {
-      const turn=this.turn; this.turn=null; this.gate.reset();
+      const turn=this.turn; this.turn=null; this.gate.reset();this.airiGate?.reset();
       if (this.queue.length>=3) {
         this.stop(); this.onError(Error('Local transcription cannot keep up. Listening stopped; please try shorter turns.')); return;
       }
@@ -142,7 +185,7 @@ export class MyaContinuousConversation {
           const result=await this.bridge.transcribeMicrophone(encodeMonoWav(mono));
           if (generation!==this.generation) return;
           if(result?.error && !/could not hear clear speech/i.test(result.error)) throw Error(result.error);
-          if(result?.text?.trim()) this.transcripts.push(result.text.trim());
+          if(result?.text?.trim()&&!isPlaybackEcho(result.text,turn.playbackText))this.transcripts.push(result.text.trim());
         }
       } catch(error) { if(generation===this.generation) this.onError(error); }
       finally {
@@ -178,7 +221,9 @@ export class MyaContinuousConversation {
     if(this.stopping)return this.stopping;
     const recognizing=!!this.draining; ++this.generation; this.state='idle';
     if(this.watchdog!==null)clearInterval(this.watchdog); this.watchdog=null;
-    this.gate.reset(); this.turn=null; this.preRoll=[]; this.queue=[]; this.transcripts=[]; this.sampleCount=0; this.draining=null;
+    this.gate.reset();this.airiGate?.reset();this.vadQueue?.close();
+    this.airiGate=null;this.vadQueue=null;this.windowizer=null;
+    this.turn=null; this.preRoll=[]; this.queue=[]; this.transcripts=[]; this.sampleCount=0;this.captureCount=0;this.recentPlayback='';this.recentPlaybackUntil=0; this.draining=null;
     this.playbackBlocked=false; this.playbackHoldUntil=0;
     if(this.node) {
       if(this.node.port)this.node.port.onmessage=null;
