@@ -59,6 +59,8 @@ const DEFAULTS = Object.freeze({
   voiceName: 'af_heart',
   voiceSpeed: 1,
   economyMode: false,
+  naturalEyeMovement: true,
+  airiLipSync: true,
   quietMode: false,
   personalityMode: 'girlfriend',
   affection: 0.95,
@@ -199,6 +201,8 @@ function currentSettings() {
     voiceSpeed: Number.isFinite(raw.voiceSpeed)
       ? Math.max(0.8, Math.min(1.3, raw.voiceSpeed)) : DEFAULTS.voiceSpeed,
     economyMode: raw.economyMode === true,
+    naturalEyeMovement: raw.naturalEyeMovement !== false,
+    airiLipSync: raw.airiLipSync !== false,
     quietMode: raw.quietMode === true,
     personalityMode: ['girlfriend','best_friend','gaming_partner','productivity','friendly'].includes(raw.personalityMode) ? raw.personalityMode : DEFAULTS.personalityMode,
     affection: Number.isFinite(originalAffection) ? Math.min(1,Math.max(0,originalAffection)) : DEFAULTS.affection,
@@ -580,6 +584,12 @@ function registerIpc() {
       liveAnimationVerified: false,
       accurateLipSyncVerified: false
     };
+  });
+  ipcMain.handle('mya:lip-sync-wasm', async event => {
+    if (!window || event.sender.id !== window.webContents.id) throw Error('Unauthorized lip-sync request');
+    // Read exactly the pinned, bundled library asset. The renderer cannot
+    // use this IPC to read an arbitrary file.
+    return new Uint8Array(await fs.promises.readFile(path.join(__dirname, 'node_modules', 'wlipsync', 'dist', 'wlipsync.wasm')));
   });
   ipcMain.handle('mya:voice-status', () => {
     const settings=currentSettings();

@@ -1,3 +1,5 @@
+import { AiriVoiceVisemes } from './airi-voice-visemes.mjs';
+
 // Plays Mya's locally generated WAV chunks in the Electron renderer.
 // No audio files are saved. Levels from the actual waveform provide an
 // approximate speech-driven mouth opening (not phoneme-specific lip sync).
@@ -72,9 +74,11 @@ function bufferedSeconds(chunks) {
   return seconds;
 }
 export class MyaVoicePlayer {
-  constructor(bridge, {onStart=()=>{},onEnd=()=>{},onError=()=>{},onLevel=()=>{}} = {}) {
+  constructor(bridge, {onStart=()=>{},onEnd=()=>{},onError=()=>{},onLevel=()=>{},onVowels=()=>{}} = {}) {
     this.bridge=bridge; this.onStart=onStart; this.onEnd=onEnd;
-    this.onError=onError; this.onLevel=onLevel;
+    this.onError=onError; this.onLevel=onLevel; this.onVowels=onVowels;
+    this.visemes=new AiriVoiceVisemes(bridge);
+    this.visemes.setEnabled(false);
     this.generation=0; this.audio=null; this.url=null;
     this.playDone=null; this.started=false;
     this.audioContext=null; this.analyser=null; this.samples=null;
@@ -91,9 +95,14 @@ export class MyaVoicePlayer {
     return this.endStream();
   }
   get busy() { return this.streamOpen || this.started || this.draining?.generation===this.generation; }
+  setLipSyncEnabled(enabled) {
+    this.visemes.setEnabled(enabled);
+    if (!enabled) this.onVowels(null);
+  }
   pauseForInput() {
     this.inputPaused=true;
     this.onLevel(0);
+    this.onVowels(null);
     if(this.audio && !this.audio.paused)this.audio.pause();
   }
   resumeAfterInput() {
@@ -243,6 +252,7 @@ export class MyaVoicePlayer {
         this.samples=new Uint8Array(this.analyser.fftSize);
         source.connect(this.analyser);
         this.analyser.connect(this.audioContext.destination);
+        this.visemes.connect(this.audioContext,source);
         await this.audioContext.resume();
       }
       if (generation !== this.generation) return;
@@ -265,14 +275,18 @@ export class MyaVoicePlayer {
       audio.pause(); audio.removeAttribute('src'); audio.load();
       URL.revokeObjectURL(url);
       if (this.url===url) this.url=null;
+      this.visemes.clear(source);
       source?.disconnect();
       analyser?.disconnect();
       if (this.analyser===analyser) { this.analyser=null; this.samples=null; }
       if (this.playDone===playDone) this.playDone=null;
     }
   }
-  update() {
-    if (!this.audio || this.audio.paused || !this.analyser || !this.samples) return;
+  update(delta = .016) {
+    if (!this.audio || this.audio.paused || !this.analyser || !this.samples) {
+      this.onVowels(null);
+      return;
+    }
     this.analyser.getByteTimeDomainData(this.samples);
     let sum=0;
     for (const sample of this.samples) {
@@ -280,9 +294,11 @@ export class MyaVoicePlayer {
     }
     const rms=Math.sqrt(sum/this.samples.length);
     this.onLevel(Math.min(1,rms*6));
+    this.onVowels(this.visemes.read(delta));
   }
   _finish() {
     this.onLevel(0);
+    this.onVowels(null);
     if (this.started) this.onEnd();
     this.started=false;
   }
@@ -304,6 +320,7 @@ export class MyaVoicePlayer {
   }
   dispose() {
     this.cancel();
+    this.visemes.dispose();
     this.audioContext?.close?.().catch?.(()=>{});
     this.audioContext=null;
   }

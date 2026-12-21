@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none';">
 <title>Mya — Relay AI Kawaii</title>
 <script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/","@pixiv/three-vrm":"./node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"}}</script>
 <link rel="stylesheet" href="./ui.css">
@@ -194,6 +194,10 @@
       <div class="face-tools">
         <strong>Face &amp; speech calibration</strong>
         <p class="hint" id="face-diagnostics">Import GLB / VRM to inspect facial controls.</p>
+        <label class="check"><input type="checkbox" id="natural-eye-movement" checked> Natural eye movement (VRM)</label>
+        <p class="hint">Supported VRM avatars gently look toward you, shift their gaze at idle, and relax their gaze while walking.</p>
+        <label class="check"><input type="checkbox" id="airi-lip-sync" checked> AIRI audio-driven lip sync (VRM, neural voice)</label>
+        <p class="hint">Uses local speech audio for vowel shapes. Falls back to waveform mouth movement if the analyzer is unavailable.</p>
         <label class="check"><input type="checkbox" id="mouth-enabled"> Enable optional calibrated mouth overlay (experimental)</label>
         <p class="hint">VRM facial expression presets are used when available. For GLB files without mouth controls, an optional overlay can be calibrated manually. Speech timing is approximate.</p>
         <div class="face-sliders">

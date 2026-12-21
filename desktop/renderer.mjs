@@ -379,7 +379,8 @@ const neuralVoicePlayer = new MyaVoicePlayer(api, {
     ui('neural-voice-status').textContent = 'Neural voice playback failed: ' + error;
     toast('Neural voice: ' + error);
   },
-  onLevel: level => face?.setViseme('open', level)
+  onLevel: level => face?.setViseme('open', level),
+  onVowels: weights => face?.setVowelWeights(weights)
 });
 function faceSettings() {
   return {
@@ -399,6 +400,9 @@ function faceDiagnostics() {
       info.vrmExpressions.length : 'GLB facial morphs: ' + Object.keys(info.morphChannels).length) +
     ' · Jaw: ' + (info.hasJaw ? 'yes' : 'no') +
     ' · Head: ' + (info.hasHead ? 'yes' : 'no') +
+    ' · Blink: ' + (info.naturalBlink ? 'supported' : 'unavailable') +
+    ' · Eye gaze: ' + (info.nativeGaze ? (currentSettings.naturalEyeMovement !== false ? 'ON' : 'OFF') : 'unavailable') +
+    ' · AIRI lips: ' + (info.airiLipSyncSupported ? (currentSettings.airiLipSync !== false ? 'enabled for neural voice' : 'OFF') : 'unavailable') +
     ' · Overlay: ' + (info.fallbackEnabled ? 'ON (approximate)' : 'OFF');
 }
 
@@ -495,6 +499,7 @@ function applyAvatar(gltf) {
   avatarBaseQuaternion.copy(character.quaternion);
   vrmBaseYaw = 0;
   face = new MyaFace(character, faceSettings(), activeVRM);
+  neuralVoicePlayer.setLipSyncEnabled(currentSettings.airiLipSync !== false && face.supportsAiriLipSync());
   faceDiagnostics();
   inspectAvatarMaterials(gltf);
   // Preserve the uploaded material assignments and mesh hierarchy.
@@ -605,6 +610,8 @@ function frame(t) {
     if(Math.abs(diff)<0.005){characterYaw=walkTargetYaw;walkTargetYaw=null;}
     rotateAvatarManual(character,avatarBaseQuaternion,manualAvatarFlip,characterYaw,false);
   }
+  // Sample the current speech waveform before updating facial expressions.
+  neuralVoicePlayer.update(delta);
   face?.update(delta);
   const useKawaii = (walking || !preferProcedural) && kawaii?.ready;
   if (useKawaii) {
@@ -645,8 +652,12 @@ function frame(t) {
   // missing. Do not apply separate GLB bone oscillations on top of it.
   applyDesktopSeat(motionDelta,t);
   if ((walking||desktopGround) && !desktopSeat && seatBlend===0 && walkCameraPending) alignWalkingFeet();
+  face?.updateGaze(camera, motionDelta, {
+    enabled: currentSettings.naturalEyeMovement !== false,
+    walking: walking || walkPreparing,
+    focused: speaking || mic.state === 'hearing' || mic.state === 'transcribing'
+  });
   activeVRM?.update(delta);
-  neuralVoicePlayer.update();
   renderer.render(scene, camera);
 }
 function resize() {
@@ -929,6 +940,9 @@ async function loadSettings() {
   ui('voice-name').value = currentSettings.voiceName || 'af_heart';
   ui('voice-speed').value = currentSettings.voiceSpeed || 1;
   ui('economy-mode').checked = currentSettings.economyMode;
+  ui('natural-eye-movement').checked = currentSettings.naturalEyeMovement !== false;
+  ui('airi-lip-sync').checked = currentSettings.airiLipSync !== false;
+  neuralVoicePlayer.setLipSyncEnabled(currentSettings.airiLipSync !== false && !!face?.supportsAiriLipSync());
   ui('quiet-mode').checked = currentSettings.quietMode;
   ui('personality-mode').value = currentSettings.personalityMode || 'girlfriend';
   ui('affection').value = currentSettings.affection ?? 0.95;
@@ -972,6 +986,8 @@ async function saveSettings() {
       voiceName: ui('voice-name').value,
       voiceSpeed: Number(ui('voice-speed').value),
       economyMode: ui('economy-mode').checked,
+      naturalEyeMovement: ui('natural-eye-movement').checked,
+      airiLipSync: ui('airi-lip-sync').checked,
       quietMode: ui('quiet-mode').checked,
       personalityMode: ui('personality-mode').value,
       affection: Number(ui('affection').value),
