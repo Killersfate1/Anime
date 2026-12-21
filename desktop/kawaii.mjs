@@ -100,7 +100,7 @@ export class MyaKawaiiAnimation {
     this.failedStates = new Set();
     this.ready = false;
     this.disposed = false;
-    this.maxCachedActions = 4;
+    this.maxCachedActions = 6; // keep the two locomotion loops plus common gestures warm
     this.baseState='BaseIdle'; this.baseAction=null; this.baseWanted='BaseIdle'; this.layered=false;
     this.mixer.addEventListener('finished', event => {
       if (event.action===this.baseAction) {
@@ -310,7 +310,7 @@ export class MyaKawaiiAnimation {
   _limitCache() {
     while (this.actions.size > this.maxCachedActions) {
       const candidates = [...this.actions.keys()]
-        .filter(state => state !== this.idleState && state !== this.wantedState && state !== this.baseWanted &&
+        .filter(state => state !== 'Walk' && state !== 'BaseIdle' && state !== this.idleState && state !== this.wantedState && state !== this.baseWanted &&
           this.actions.get(state) !== this.baseAction &&
           this.actions.get(state) !== this.activeAction)
         .sort((a,b) => (this.lastUsed.get(a) || 0) - (this.lastUsed.get(b) || 0));

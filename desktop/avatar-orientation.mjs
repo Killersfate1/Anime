@@ -67,11 +67,11 @@ export function autoFaceCamera(root,vrm=null) {
   root.updateWorldMatrix(true,true);
   return {corrected:true,beforeDot:measured.dot,...assessAvatarFacing(root,vrm)};
 }
-export function rotateAvatarManual(root,baseQuaternion,flipped=false,yaw=0) {
+export function rotateAvatarManual(root,baseQuaternion,flipped=false,yaw=0,updateDescendants=true) {
   const yawQ=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw);
   const flipQ=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),Math.PI);
   root.quaternion.copy(baseQuaternion);
   if(flipped)root.quaternion.premultiply(flipQ);
   root.quaternion.premultiply(yawQ);
-  root.updateWorldMatrix(true,true);
+  root.updateWorldMatrix(true,updateDescendants);
 }

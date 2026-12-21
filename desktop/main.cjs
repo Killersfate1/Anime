@@ -306,38 +306,46 @@ function startDesktopWalk() {
   const display = screen.getDisplayMatching(window.getBounds());
   const surface=taskbarSurface(display,window.getBounds());
   if(!surface)return false;
+  const startSeated=!!desktopSeat;
   desktopSeat=null; seatRequest++;
   window.setAlwaysOnTop(true,'pop-up-menu');
   setClickThrough(true);
   if(!ignoreMouse)return false;
-  const roam=new TaskbarRoam({...surface,x:window.getBounds().x,now:performance.now()});
+  const roam=new TaskbarRoam({...surface,x:window.getBounds().x,now:performance.now(),startSeated});
   desktopWalk=roam;
-  function place(pose,x){
-    const geometry=taskbarSurface(display,window.getBounds(),pose);
-    if(!geometry)return false;
-    const current=window.getBounds();
-    const next={x:Math.round(x),y:geometry.y,width:geometry.width,height:geometry.height};
-    if(Object.keys(next).some(k=>current[k]!==next[k]))window.setBounds(next);
-    const actual=window.getBounds();
-    const anchor=Math.max(0,Math.min(1,(geometry.edge-actual.y)/actual.height));
+  // The roaming window has a fixed size and floor. Avoid a synchronous
+  // getBounds() round trip and any resizing on every movement tick.
+  const initial={x:Math.round(roam.x),y:surface.y,width:surface.width,height:surface.height};
+  const current=window.getBounds();
+  if(Object.keys(initial).some(k=>current[k]!==initial[k]))window.setBounds(initial);
+  const actual=window.getBounds();
+  const anchor=Math.max(0,Math.min(1,(surface.edge-actual.y)/actual.height));
+  let appliedX=actual.x;
+  function publishPose(pose){
     desktopGround={anchor};
     desktopSeat=pose==='sit'?{kind:'taskbar',anchor,roaming:true}:null;
-    publishDesktopState();return true;
+    publishDesktopState();
   }
-  if(!place('walk',roam.x)){stopDesktopWalk();return false;}
-  window.webContents.send('mya:walk-state',{walking:true,direction:roam.direction});
-  walkTimer=setInterval(()=>{
-    if(!desktopWalk||!window||window.isDestroyed()||!desktopMode||!ignoreMouse||window.isMinimized()){stopDesktopWalk();return;}
-    const next=roam.tick(performance.now());
-    if(next.changed){
-      if(!place(next.pose,next.x)){stopDesktopWalk();return;}
-      window.webContents.send('mya:walk-state',{walking:next.pose==='walk',direction:next.direction,pose:next.pose});
-    }else if(next.pose==='walk'){
-      const b=window.getBounds(),x=Math.round(next.x);
-      if(b.x!==x)window.setPosition(x,b.y);
-      if(next.turned)window.webContents.send('mya:walk-state',{walking:true,direction:next.direction});
+  function move(x){
+    const pixel=Math.round(x);
+    if(appliedX!==pixel){
+      window.setPosition(pixel,actual.y);
+      appliedX=pixel;
     }
-  },33);
+  }
+  publishPose(roam.pose);
+  window.webContents.send('mya:walk-state',{walking:roam.pose==='walk',direction:roam.direction,pose:roam.pose});
+  walkTimer=setInterval(()=>{
+    if(desktopWalk!==roam||!window||window.isDestroyed()||!desktopMode||!ignoreMouse||window.isMinimized()){stopDesktopWalk();return;}
+    const next=roam.tick(performance.now());
+    move(next.x);
+    if(next.changed){
+      publishPose(next.pose);
+      window.webContents.send('mya:walk-state',{walking:next.pose==='walk',direction:next.direction,pose:next.pose});
+    }else if(next.turned){
+      window.webContents.send('mya:walk-state',{walking:true,direction:next.direction});
+    }
+  },16);
   return true;
 }
 function publishDesktopState() {
@@ -437,6 +445,7 @@ if ([RelayWindowGeometry]::DwmGetWindowAttribute($h,9,[ref]$r,16) -ne 0) {
   });
 }
 async function placeDesktopSeat(kind) {
+  const previousGround=desktopGround;
   stopDesktopWalk();
   desktopGround=null;
   const request = ++seatRequest;
@@ -455,12 +464,19 @@ async function placeDesktopSeat(kind) {
     const edge = target ? target.y : work.y + work.height;
     // Windows taskbar overlays need a level above the shell taskbar.
     window.setAlwaysOnTop(true, kind === 'taskbar' ? 'pop-up-menu' : 'floating');
-    const x = target ? target.x + target.width * 0.75 - width/2 : work.x+work.width-width-30;
-    const y = edge - height * 0.68;
-    window.setBounds({x:Math.round(Math.max(bounds.x,Math.min(x,bounds.x+bounds.width-width))),
-      y:Math.round(Math.max(bounds.y,Math.min(y,bounds.y+bounds.height-height))), width,height});
+    const current=window.getBounds();
+    const surface=kind==='taskbar'?taskbarSurface(display,{width,height}):null;
+    const sameDisplay=screen.getDisplayMatching(current).id===display.id;
+    const x = target ? target.x + target.width * 0.75 - width/2 :
+      previousGround&&sameDisplay ? current.x : work.x+work.width-width-30;
+    const y = surface?.y ?? edge - height * 0.68;
+    const next={x:Math.round(Math.max(surface?.min??bounds.x,Math.min(x,surface?.max??bounds.x+bounds.width-width))),
+      y:Math.round(Math.max(bounds.y,Math.min(y,bounds.y+bounds.height-height))), width,height};
+    if(Object.keys(next).some(k=>next[k]!==current[k]))window.setBounds(next);
     const actual = window.getBounds();
-    desktopSeat = {kind, anchor:Math.max(0.08,Math.min(0.96,(edge-actual.y)/actual.height))};
+    const anchor=Math.max(0,Math.min(1,(edge-actual.y)/actual.height));
+    desktopGround=surface?{anchor}:null;
+    desktopSeat = {kind, anchor};
     publishDesktopState();
   } catch (error) {
     if (request === seatRequest && window && !window.isDestroyed())
