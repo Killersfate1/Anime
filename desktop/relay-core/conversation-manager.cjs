@@ -12,11 +12,11 @@ class ConversationManager {
     this.conversationId=this.repository.beginConversation(crypto.randomUUID(),context);
     return this.conversationId;
   }
-  async prepare(question,{limit=10,contextBudget=5000}={}){
+  async prepare(question,{limit=10,contextBudget=5000,historyLimit=limit*2,retrieveMemory=true}={}){
     const message=String(question||'').trim().slice(0,2000);
     if(!message)throw Error('Message is empty');
-    const matches=await this.retriever.retrieve(message,{limit});
-    const past=this.repository.messages(this.conversationId,Math.min(30,limit*2));
+    const matches=retrieveMemory?await this.retriever.retrieve(message,{limit}):[];
+    const past=this.repository.messages(this.conversationId,Math.max(2,Math.min(30,Math.floor(historyLimit/2)*2)));
     const relationship=this.relationship.status();
     const memory=matches.map(x=>
       (x.type==='semantic'?'Verified fact':'Past episode')+': '+x.text.slice(0,500)

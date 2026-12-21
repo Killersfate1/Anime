@@ -25,6 +25,14 @@ Relay retains its own local brain, persistent memory, Whisper transcription, Qwe
 
 The source and deterministic speech-turn tests are separate from a live Windows microphone, actual Silero inference, and audible Qwen/Whisper acceptance test. A larger pause setting can increase response latency, and the actual response speed also depends on the local language model and selected voice.
 
+## Natural conversation and continuity
+
+Greeting, small talk, acknowledgment, corrections, and detailed questions use a unified local conversation pipeline. Mya uses the most recent twelve completed exchanges within the selected context window, including across restarts in the current conversation, instead of starting a separate greeting session each time. Distinct user details remain available even when previous assistant replies happened to be identical. Current user corrections take precedence over older memory.
+
+Short spoken and typed turns adapt their length and delivery to the actual conversational context. Acknowledgments do not force follow-up questions; corrections stay focused on the mistake; detailed follow-ups retain the larger model budget. Repetitive or malformed short replies are validated and retried once with their original history before being displayed or spoken. If both drafts fail, Relay reports the failure instead of inserting a canned greeting. Detailed answers still stream directly to text and neural voice. Short replies are buffered until checked, which can add some initial response delay.
+
+This is a local dialogue-policy improvement, not a new language model or a claim of human consciousness. Conversation storage, approved memories, personality settings, Qwen/Kokoro and AIRI speech/animation paths remain intact. Real conversation quality and latency must be tested with the installed GGUF model and voice on Windows.
+
 ## Qwen VoiceDesign (local voice option)
 
 Settings → Mya's beautiful voice now offers **Mya VoiceDesign · local Qwen3-TTS**. The voice description sets Mya's speaking style without a reference recording. The app runs `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` in a private Python worker and sends generated WAV audio directly to the existing playback and interruption controls. It uses only local model files after setup. No voice recording or cloud TTS service is required. Voice cloning is not enabled; it would require an authorized recording and a separate consent flow.
