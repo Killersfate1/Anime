@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('mya', Object.freeze({
   loadListening: () => ipcRenderer.invoke('mya:listening-load'),
   installListening: () => ipcRenderer.invoke('mya:listening-install'),
   neuralVoiceStatus: () => ipcRenderer.invoke('mya:voice-status'),
+  lipSyncWasm: () => ipcRenderer.invoke('mya:lip-sync-wasm'),
   installNeuralVoice: () => ipcRenderer.invoke('mya:voice-install'),
   loadNeuralVoice: () => ipcRenderer.invoke('mya:voice-load'),
   synthesizeNeuralVoice: (text) => ipcRenderer.invoke('mya:voice-synthesize', text),

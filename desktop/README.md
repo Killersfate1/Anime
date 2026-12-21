@@ -1,5 +1,18 @@
 # Mya Desktop (Electron) — local-first runtime
 
+## Project AIRI integration — eye motion and neural lip sync
+
+Relay now uses a JavaScript adaptation of Project AIRI's MIT-licensed VRM blinking and idle saccade timing from commit `a3f112a2990fb16828fb1c333023d026e995e61e`. See [AIRI license](third-party/airi-LICENSE.txt) and [upstream source](https://github.com/moeru-ai/airi/tree/a3f112a2990fb16828fb1c333023d026e995e61e/packages/stage-ui-three/src/composables/vrm).
+
+- Compatible VRM models now use the native look-at controller to follow the viewer gently with small, randomized eye movements at idle. The gaze relaxes while walking and while the model faces away. Talking and listening reduce incidental motion. Body animations, spring bones, imported characters and stored memory are preserved.
+- Randomized smooth blinking uses combined or individual VRM expressions and compatible GLB blink morphs. An emote blocking blinking cannot strand the eyelid midway through a blink.
+- Settings → Face & speech calibration → Natural eye movement controls gaze and is enabled by default. Models lacking native VRM look-at report it as unavailable. Existing GLB body animation remains available.
+- Speech waveform sampling runs before face evaluation on the same animation frame.
+- AIRI's calibrated wLipSync profile and shared vowel weighting drive the five native VRM vowel expressions during Qwen or Kokoro neural speech. The local worklet receives a separate analysis-only branch of the existing playback audio. It does not open a new audio output or microphone, and never blocks or replaces speech playback.
+- Settings → Face & speech calibration → AIRI audio-driven lip sync controls the optional analysis. It is enabled by default for compatible VRM faces. Unsupported meshes, system speech, or worklet errors fall back to existing waveform or word-boundary mouth movement.
+
+No AIRI account, avatar asset or cloud API is required. The newly pinned `wlipsync@1.3.1` package is installed with `npm install` or `npm ci`; its integrity was taken from the corresponding AIRI lockfile. [wLipSync license](third-party/wlipsync-LICENSE.txt). This is a targeted source integration preserving Relay's local speech, AI and memory. AIRI's full voice-activity pipeline and game integrations remain separate. Local Windows worklet/audio and avatar acceptance testing are still needed.
+
 ## Qwen VoiceDesign (local voice option)
 
 Settings → Mya's beautiful voice now offers **Mya VoiceDesign · local Qwen3-TTS**. The voice description sets Mya's speaking style without a reference recording. The app runs `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` in a private Python worker and sends generated WAV audio directly to the existing playback and interruption controls. It uses only local model files after setup. No voice recording or cloud TTS service is required. Voice cloning is not enabled; it would require an authorized recording and a separate consent flow.

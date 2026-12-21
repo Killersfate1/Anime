@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AiriBlink, AiriEyeMotion } from './airi-eye-motion.mjs';
 
 // An adapter for Mya's *existing* face. It never modifies the uploaded GLB.
 // 1) Prefer supported morphs or jaw bones.
@@ -8,6 +9,7 @@ const CHANNELS = {
   mouthOpen: /^(jawopen|mouthopen|visemeaa|visemea|aa|a|moutha)$/i,
   mouthRound: /^(mouthfunnel|mouthpucker|visemeoh|visemeou|visemeo|oh|ou)$/i,
   mouthWide: /^(mouthstretch|visemeee|visemeih|ee|ih)$/i,
+  blinkBoth: /^(blink|eyeblink)$/i,
   blinkLeft: /^(eyeblinkleft|blinkleft|blink_l|blinkl)$/i,
   blinkRight: /^(eyeblinkright|blinkright|blink_r|blinkr)$/i,
   smile: /^(mouthsmile|smile|happy|joy)$/i
@@ -52,13 +54,16 @@ export class MyaFace {
     this.options = { ...BASE_OPTIONS };
     this.talking = false;
     this.viseme = 'rest';
+    this.vowelWeights = null;
     this.mouth = 0;
     this.target = 0;
     this.emotion = 'neutral';
     this.jawStart = this.rig.jaw?.quaternion.clone() || null;
-    this.blinkClock = 0;
-    this.blinkStart = -100;
-    this.nextBlink = 2 + Math.random() * 3;
+    this.blink = new AiriBlink();
+    this.eyeMotion = new AiriEyeMotion();
+    this.gazeTarget = new THREE.Vector3();
+    this.gazeOrigin = new THREE.Vector3();
+    this.gazePrevious = null;
     this.setFallback(options);
     this._buildFallback();
   }
@@ -67,13 +72,17 @@ export class MyaFace {
       morphChannels: { ...this.rig.channels },
       hasJaw: !!this.rig.jaw,
       hasHead: !!this.rig.head,
+      nativeGaze: !!this.rig.head && typeof this.vrm?.lookAt?.lookAt === 'function',
+      naturalBlink: this.expressionManager ? ['blink','blinkLeft','blinkRight'].some(name => !!this.expressionManager.getExpression?.(this.expressionNames.get(name.toLowerCase())||name)) : this.rig.morphs.some(entry => entry.channel.startsWith('blink')),
       fallbackAvailable: !!this.rig.head,
       fallbackEnabled: !!this.fallback?.visible,
       vrmVersion: this.vrm?.meta?.metaVersion ?? null,
       vrmExpressions: this.expressionManager
         ? ['aa', 'ee', 'oh', 'happy', 'sad', 'blink', 'surprised']
             .filter(name => !!this.expressionManager.getExpression?.(this.expressionNames.get(name)||name)) : [],
-      accurateLipSync: false // system TTS has no waveform/phoneme timings
+      airiLipSyncSupported: this.supportsAiriLipSync(),
+      airiLipSyncActive: this.vowelWeights !== null,
+      accurateLipSync: false // acoustic estimates need model-specific acceptance testing
     };
   }
   setFallback(options = {}) {
@@ -114,7 +123,14 @@ export class MyaFace {
   }
   setTalking(value) {
     this.talking = !!value;
-    if (!this.talking) { this.viseme = 'rest'; this.target = 0; }
+    if (!this.talking) { this.viseme = 'rest'; this.target = 0; this.vowelWeights = null; }
+  }
+  supportsAiriLipSync() {
+    return !!this.expressionManager && ['aa','ee','ih','oh','ou'].some(name =>
+      !!this.expressionManager.getExpression?.(this.expressionNames.get(name)||name));
+  }
+  setVowelWeights(weights) {
+    this.vowelWeights = this.talking && weights && this.supportsAiriLipSync() ? weights : null;
   }
   setEmotion(emotion) {
     this.emotion = /^(happy|curious|surprised|concerned|playful|shy)$/.test(emotion) ? emotion : 'neutral';
@@ -124,6 +140,41 @@ export class MyaFace {
     this.viseme = /^(rest|open|wide|round|closed)$/.test(viseme) ? viseme : 'open';
     this.target = this.viseme === 'rest' || this.viseme === 'closed'
       ? 0.02 : clamp(strength, 0, 1);
+  }
+  updateGaze(camera, delta, { enabled = true, walking = false, focused = false } = {}) {
+    const lookAt = this.vrm?.lookAt;
+    if (typeof lookAt?.lookAt !== 'function' || !this.rig.head) return;
+    if (!enabled) { this.releaseGaze(); return; }
+    if (!this.gazePrevious) {
+      this.gazePrevious = { autoUpdate: lookAt.autoUpdate, target: lookAt.target };
+      // Compute the native target angles once and apply our bounded motion
+      // through VRM.update(). Keep the raw-body mixer in charge of the pose.
+      lookAt.autoUpdate = false;
+    }
+    let yaw = 0, pitch = 0;
+    if (!walking) {
+      this.rig.head.updateWorldMatrix(true, false);
+      this.rig.head.getWorldPosition(this.gazeOrigin);
+      camera.getWorldPosition(this.gazeTarget);
+      // The viewport is framed around the whole body; gaze at approximately
+      // eye height instead of staring down toward the camera's body pivot.
+      this.gazeTarget.y = this.gazeOrigin.y + (this.gazeTarget.y - this.gazeOrigin.y) * 0.25;
+      lookAt.lookAt(this.gazeTarget);
+      yaw = lookAt.yaw;
+      pitch = lookAt.pitch;
+    }
+    const pose = this.eyeMotion.update(delta, { yaw, pitch, focused, active: !walking });
+    lookAt.yaw = pose.yaw;
+    lookAt.pitch = pose.pitch;
+  }
+  releaseGaze() {
+    const lookAt = this.vrm?.lookAt;
+    if (!this.gazePrevious || !lookAt) return;
+    lookAt.autoUpdate = this.gazePrevious.autoUpdate;
+    lookAt.target = this.gazePrevious.target;
+    lookAt.reset?.();
+    this.gazePrevious = null;
+    this.eyeMotion = new AiriEyeMotion();
   }
   update(deltaSeconds) {
     const dt = clamp(Number(deltaSeconds) || 0.016, 0.001, 0.1);
@@ -137,35 +188,48 @@ export class MyaFace {
     this.mouth = THREE.MathUtils.damp(this.mouth, wanted, this.talking ? 15 : 12, dt);
     this.target = Math.max(0, this.target - 2.8 * dt);
     const mouth = this.mouth;
+    const emote = this.emotion === 'happy' || this.emotion === 'playful' ? 'happy' :
+      this.emotion === 'concerned' ? 'sad' : this.emotion === 'surprised' ? 'surprised' : null;
+    const emoteExpression = emote && this.expressionManager?.getExpression?.(this.expressionNames.get(emote)||emote);
+    const blinkValue = this.blink.update(dt, emoteExpression?.overrideBlink === 'block');
     const morphValue = {
       mouthOpen: mouth,
       mouthRound: this.viseme === 'round' ? mouth * 0.8 : 0,
       mouthWide: this.viseme === 'wide' ? mouth * 0.8 : 0,
       smile: this.emotion === 'happy' || this.emotion === 'playful' ? 0.45 : 0,
-      blinkLeft: 0,
-      blinkRight: 0
+      blinkBoth: blinkValue,
+      blinkLeft: blinkValue,
+      blinkRight: blinkValue
     };
     if (this.expressionManager) {
-      this.blinkClock += dt;
-      if (this.blinkClock >= this.nextBlink) {
-        this.blinkStart = this.blinkClock;
-        this.nextBlink += 2.5 + Math.random() * 3;
-      }
-      const blinkAge = this.blinkClock - this.blinkStart;
-      const blinkValue = blinkAge >= 0 && blinkAge < 0.22
-        ? Math.sin(Math.PI * blinkAge / 0.22) : 0;
-      if (this.expressionManager.getExpression?.('blink'))
-        this.expressionManager.setValue('blink', blinkValue);
+      const blinkName = this.expressionNames.get('blink') || 'blink';
+      const names = this.expressionManager.getExpression?.(blinkName)
+        ? [blinkName] : ['blinkLeft','blinkRight'].map(name => this.expressionNames.get(name.toLowerCase()) || name);
+      for (const name of names)
+        if (this.expressionManager.getExpression?.(name))
+          this.expressionManager.setValue(name, blinkValue);
       // VRM manages its own expression morph targets. Do not overwrite them
       // directly or its update() method would fight the face controller.
       const expressionTargets = {
         aa: this.viseme === 'open' || this.viseme === 'closed' || this.viseme === 'rest' ? mouth : 0,
         ee: this.viseme === 'wide' ? mouth : 0,
+        ih: 0,
         oh: this.viseme === 'round' ? mouth : 0,
+        ou: 0,
         happy: this.emotion === 'happy' || this.emotion === 'playful' ? 0.5 : 0,
         sad: this.emotion === 'concerned' ? 0.3 : 0,
         surprised: this.emotion === 'surprised' ? 0.5 : 0
       };
+      if (this.vowelWeights) {
+        const has = name => !!this.expressionManager.getExpression?.(this.expressionNames.get(name)||name);
+        for (const name of ['aa','ee','ih','oh','ou']) expressionTargets[name] = 0;
+        for (const [vowel,name] of Object.entries({A:'aa',E:'ee',I:'ih',O:'oh',U:'ou'})) {
+          const similar = name === 'ih' ? 'ee' : name === 'ou' ? 'oh' : 'aa';
+          const targetName = has(name) ? name : has(similar) ? similar : 'aa';
+          const weight = this.vowelWeights[vowel] || 0;
+          expressionTargets[targetName] = Math.max(expressionTargets[targetName], weight);
+        }
+      }
       for (const [name, value] of Object.entries(expressionTargets)) {
         const actual=this.expressionNames.get(name.toLowerCase()) || name;
         if (this.expressionManager.getExpression?.(actual))
@@ -187,8 +251,9 @@ export class MyaFace {
     }
   }
   dispose() {
+    this.releaseGaze();
     if (this.expressionManager) {
-      for (const name of ['aa', 'ee', 'oh', 'happy', 'sad', 'surprised', 'blink']) {
+      for (const name of ['aa', 'ee', 'ih', 'oh', 'ou', 'happy', 'sad', 'surprised', 'blink', 'blinkLeft', 'blinkRight']) {
         const actual=this.expressionNames.get(name.toLowerCase()) || name;
         if (this.expressionManager.getExpression?.(actual))
           this.expressionManager.setValue(actual, 0);
